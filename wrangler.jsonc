@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "yoru5",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-25",
+
+  // 静的ファイル配信（該当ファイルがある場合はWorkerを起動せずエッジから直接返却）
+  "assets": {
+    "directory": "./public"
+  },
+
+  // 全員相乗りの単一 Durable Object
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CHAT_ROOM",
+        "class_name": "ChatRoom"
+      }
+    ]
+  },
+
+  // 無料枠の Durable Object は SQLite バックエンド指定（new_sqlite_classes）が必須
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ChatRoom"]
+    }
+  ]
+}
