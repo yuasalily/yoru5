@@ -1,0 +1,6 @@
+TURNSTILE_SECRET_KEY=dummy-turnstile-secret-key
+NG_WORDS=example-ng-word
+DETECT_PATTERNS=example-pattern
+MAX_CONNECTIONS=500
+DEV_BYPASS_HOURS=true
+DEV_BYPASS_TURNSTILE=true
