@@ -4,11 +4,126 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>yoru5</title>
+    <link rel="stylesheet" href="/style.css">
   </head>
   <body>
-    <main>
-      <h1>yoru5</h1>
-      <p>毎日23:00〜24:00 (JST) のみ稼働する5分間の匿名1:1チャットです。</p>
+    <main id="app" class="app">
+      <header class="app-header">
+        <h1 class="app-title">yoru5</h1>
+        <p class="app-subtitle">
+          毎日 23:00〜24:00 (JST) / 1回5分の匿名1:1チャット
+        </p>
+      </header>
+
+      <section class="card" data-screen="CLOSED">
+        <h2>現在は営業時間外です</h2>
+        <p>
+          毎日 23:00〜23:55 (JST)
+          に新規受付を行い、進行中のチャットは 24:00 (JST) まで継続します。
+        </p>
+        <p class="muted">23:00 を過ぎたらページを再読み込みしてください。</p>
+        <div class="actions">
+          <button type="button" id="reload-button" class="secondary-button">
+            再読み込み
+          </button>
+        </div>
+      </section>
+
+      <section class="card" data-screen="IDLE" hidden>
+        <h2>ご利用前の案内</h2>
+        <ul class="rules-list">
+          <li>ログ・IPアドレス・個人情報は一切保存しません。</li>
+          <li>
+            連絡先交換・外部SNSへの誘導・迷惑行為は検知次第即切断されます。
+          </li>
+          <li>
+            1回5分限定です。ページを閉じたり再読み込みすると終了し、再接続はできません。
+          </li>
+        </ul>
+        <div
+          id="turnstile-container"
+          class="turnstile-slot"
+          data-sitekey=""
+        ></div>
+        <button
+          type="button"
+          id="dev-enter-button"
+          class="primary-button"
+          hidden
+        >
+          入室する（ローカル開発モード）
+        </button>
+        <p id="connection-error" class="alert-error" role="alert" hidden></p>
+      </section>
+
+      <section class="card" data-screen="QUEUED" hidden>
+        <h2>相手を探しています</h2>
+        <p class="muted">
+          マッチングするまでこのままお待ちください。23:55 (JST)
+          になると新規受付は終了します。
+        </p>
+        <div class="actions">
+          <button
+            type="button"
+            id="queued-leave-button"
+            class="secondary-button"
+          >
+            退出する
+          </button>
+        </div>
+      </section>
+
+      <section class="card chat-card" data-screen="CHATTING" hidden>
+        <div class="chat-header">
+          <span id="countdown" class="countdown">05:00</span>
+          <button
+            type="button"
+            id="chat-leave-button"
+            class="secondary-button"
+          >
+            退出する
+          </button>
+        </div>
+        <div
+          id="message-list"
+          class="message-list"
+          role="log"
+          aria-live="polite"
+        ></div>
+        <p id="system-notice" class="system-notice" role="status" hidden></p>
+        <form id="chat-form" class="chat-form">
+          <input
+            id="message-input"
+            type="text"
+            maxlength="200"
+            autocomplete="off"
+            placeholder="メッセージを入力（最大200文字）"
+            aria-label="メッセージ"
+          >
+          <button id="send-button" type="submit" class="primary-button">
+            送信
+          </button>
+        </form>
+      </section>
+
+      <section class="card" data-screen="ENDED" hidden>
+        <h2>チャット終了</h2>
+        <p id="ended-reason" class="ended-reason"></p>
+        <div class="actions">
+          <button type="button" id="reenter-button" class="primary-button">
+            もう一度入室する
+          </button>
+        </div>
+      </section>
+
+      <section class="card" data-screen="MULTI_TAB" hidden>
+        <h2>別のタブで開いています</h2>
+        <p>同じブラウザの複数タブでは同時に利用できません。</p>
+        <p class="muted">
+          このタブを閉じて、最初に開いたタブをご利用ください。
+        </p>
+      </section>
     </main>
+    <script type="module" src="/app.js"></script>
   </body>
 </html>
