@@ -219,6 +219,29 @@ input:focus-visible {
   border: 1px solid var(--border);
 }
 
+.message {
+  max-width: 82%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 0.95rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.message-self {
+  align-self: flex-end;
+  background-color: var(--accent);
+  color: #ffffff;
+}
+
+.message-partner {
+  align-self: flex-start;
+  background-color: var(--surface-elevated);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
 .chat-form {
   display: flex;
   gap: 10px;

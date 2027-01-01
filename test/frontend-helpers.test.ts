@@ -1,18 +1,30 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildWebSocketUrl,
   CONNECTION_ERROR_MESSAGE,
+  COUNTDOWN_TICK_MS,
   createAppShell,
+  createChatClient,
   createTabGuard,
+  DEFAULT_DOCUMENT_TITLE,
   DISCONNECT_REASON_MESSAGES,
+  ERROR_CODE_MESSAGES,
   formatDisconnectReason,
+  formatErrorCode,
   formatRemainingTime,
   isDevBypassEnabled,
   isEntryOpen,
+  MATCHED_DOCUMENT_TITLE,
+  PING_INTERVAL_MS,
+  parseServerMessage,
+  prepareOutgoingText,
   resolveInitialScreen,
   SCREEN_STATES,
+  shouldSendOnKeydown,
   TAB_GUARD_CHANNEL_NAME,
+  TURNSTILE_SCRIPT_URL,
 } from "../public/app.js";
-import type { DisconnectReason } from "../src/protocol";
+import type { DisconnectReason, ErrorCode } from "../src/protocol";
 import { isEntryOpen as isServerEntryOpen } from "../src/time";
 
 function jst(isoWithoutOffset: string): number {
@@ -108,42 +120,132 @@ class InMemoryBroadcastHub {
   }
 }
 
+type GenericListener = (event?: unknown) => void;
+
+interface FakeNode {
+  tagName: string;
+  className: string;
+  textContent: string;
+  innerHTMLWrites: number;
+  src: string;
+  async: boolean;
+  defer: boolean;
+  removed: boolean;
+  addEventListener: (type: string, listener: GenericListener) => void;
+  removeEventListener: (type: string, listener: GenericListener) => void;
+  dispatch: (type: string, event?: unknown) => void;
+  remove: () => void;
+}
+
+function createFakeNode(tagName: string): FakeNode {
+  const listeners = new Map<string, Set<GenericListener>>();
+  let innerHTMLWrites = 0;
+
+  const node: FakeNode = {
+    tagName,
+    className: "",
+    textContent: "",
+    get innerHTMLWrites() {
+      return innerHTMLWrites;
+    },
+    src: "",
+    async: false,
+    defer: false,
+    removed: false,
+    addEventListener: (type, listener) => {
+      const set = listeners.get(type) ?? new Set<GenericListener>();
+      set.add(listener);
+      listeners.set(type, set);
+    },
+    removeEventListener: (type, listener) => {
+      listeners.get(type)?.delete(listener);
+    },
+    dispatch: (type, event) => {
+      for (const listener of Array.from(listeners.get(type) ?? [])) {
+        listener(event);
+      }
+    },
+    remove: () => {
+      node.removed = true;
+    },
+  };
+
+  Object.defineProperty(node, "innerHTML", {
+    get: () => "",
+    set: () => {
+      innerHTMLWrites += 1;
+    },
+  });
+
+  return node;
+}
+
 interface FakeElement {
   id: string;
   hidden: boolean;
+  disabled: boolean;
+  value: string;
   textContent: string;
   dataset: Record<string, string>;
-  addEventListener: (type: string, listener: () => void) => void;
-  removeEventListener: (type: string, listener: () => void) => void;
+  children: FakeNode[];
+  scrollTop: number;
+  scrollHeight: number;
+  focusCount: number;
+  addEventListener: (type: string, listener: GenericListener) => void;
+  removeEventListener: (type: string, listener: GenericListener) => void;
+  dispatch: (type: string, event?: unknown) => void;
   click: () => void;
+  focus: () => void;
+  appendChild: (child: FakeNode) => FakeNode;
+  replaceChildren: () => void;
 }
 
 function createFakeElement(
   id: string,
   options: { hidden?: boolean; dataset?: Record<string, string> } = {},
 ): FakeElement {
-  const clickListeners = new Set<() => void>();
-  return {
+  const listeners = new Map<string, Set<GenericListener>>();
+  const element: FakeElement = {
     id,
     hidden: options.hidden ?? false,
+    disabled: false,
+    value: "",
     textContent: "",
     dataset: { ...(options.dataset ?? {}) },
+    children: [],
+    scrollTop: 0,
+    scrollHeight: 0,
+    focusCount: 0,
     addEventListener: (type, listener) => {
-      if (type === "click") {
-        clickListeners.add(listener);
-      }
+      const set = listeners.get(type) ?? new Set<GenericListener>();
+      set.add(listener);
+      listeners.set(type, set);
     },
     removeEventListener: (type, listener) => {
-      if (type === "click") {
-        clickListeners.delete(listener);
+      listeners.get(type)?.delete(listener);
+    },
+    dispatch: (type, event) => {
+      for (const listener of Array.from(listeners.get(type) ?? [])) {
+        listener(event);
       }
     },
     click: () => {
-      for (const listener of Array.from(clickListeners)) {
-        listener();
-      }
+      element.dispatch("click");
+    },
+    focus: () => {
+      element.focusCount += 1;
+    },
+    appendChild: (child) => {
+      element.children.push(child);
+      element.scrollHeight = element.children.length * 40;
+      return child;
+    },
+    replaceChildren: () => {
+      element.children = [];
+      element.scrollHeight = 0;
     },
   };
+  return element;
 }
 
 function createFakeAppDom(sitekey = "") {
@@ -167,19 +269,217 @@ function createFakeAppDom(sitekey = "") {
       "#connection-error",
       createFakeElement("connection-error", { hidden: true }),
     ],
+    ["#queued-leave-button", createFakeElement("queued-leave-button")],
+    ["#chat-leave-button", createFakeElement("chat-leave-button")],
     ["#countdown", createFakeElement("countdown")],
+    ["#message-list", createFakeElement("message-list")],
+    ["#system-notice", createFakeElement("system-notice", { hidden: true })],
+    ["#chat-form", createFakeElement("chat-form")],
+    ["#message-input", createFakeElement("message-input")],
     ["#ended-reason", createFakeElement("ended-reason")],
     ["#reload-button", createFakeElement("reload-button")],
     ["#reenter-button", createFakeElement("reenter-button")],
   ]);
 
+  const ownerDocument = {
+    createElement: (tagName: string) => createFakeNode(tagName),
+  };
+
   const root = {
+    ownerDocument,
     querySelectorAll: (selector: string) =>
       selector === "[data-screen]" ? sections : [],
     querySelector: (selector: string) => elements.get(selector) ?? null,
   };
 
-  return { root, sections, elements };
+  return { root, sections, elements, ownerDocument };
+}
+
+class FakeWebSocket {
+  readonly url: string;
+  readyState = 1;
+  readonly sent: string[] = [];
+  closeCalls = 0;
+  throwOnSend = false;
+  private readonly listeners = new Map<string, Set<GenericListener>>();
+
+  constructor(url: string) {
+    this.url = url;
+  }
+
+  addEventListener(type: string, listener: GenericListener): void {
+    const set = this.listeners.get(type) ?? new Set<GenericListener>();
+    set.add(listener);
+    this.listeners.set(type, set);
+  }
+
+  removeEventListener(type: string, listener: GenericListener): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  send(data: string): void {
+    if (this.throwOnSend) {
+      throw new Error("Socket send failed");
+    }
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.closeCalls += 1;
+    this.readyState = 3;
+  }
+
+  emitMessage(payload: unknown): void {
+    const data =
+      typeof payload === "string" ? payload : JSON.stringify(payload);
+    this.dispatch("message", { data });
+  }
+
+  emitError(): void {
+    this.dispatch("error", {});
+  }
+
+  emitClose(): void {
+    this.readyState = 3;
+    this.dispatch("close", {});
+  }
+
+  listenerCount(type: string): number {
+    return this.listeners.get(type)?.size ?? 0;
+  }
+
+  private dispatch(type: string, event: unknown): void {
+    for (const listener of Array.from(this.listeners.get(type) ?? [])) {
+      listener(event);
+    }
+  }
+}
+
+class FakeIntervalScheduler {
+  private nextId = 1;
+  private readonly timers = new Map<number, { fn: () => void; ms: number }>();
+
+  setInterval = (fn: () => void, ms: number): number => {
+    const id = this.nextId;
+    this.nextId += 1;
+    this.timers.set(id, { fn, ms });
+    return id;
+  };
+
+  clearInterval = (id: number): void => {
+    this.timers.delete(id);
+  };
+
+  activeCount(): number {
+    return this.timers.size;
+  }
+
+  triggerByDelay(ms: number): void {
+    for (const entry of Array.from(this.timers.values())) {
+      if (entry.ms === ms) {
+        entry.fn();
+      }
+    }
+  }
+}
+
+interface FakeWindowTarget {
+  turnstile?: FakeTurnstileApi;
+  addEventListener: (type: string, listener: GenericListener) => void;
+  removeEventListener: (type: string, listener: GenericListener) => void;
+  dispatchBeforeUnload: () => {
+    defaultPrevented: boolean;
+    returnValue: unknown;
+  };
+  beforeUnloadListenerCount: () => number;
+}
+
+function createFakeWindowTarget(): FakeWindowTarget {
+  const listeners = new Map<string, Set<GenericListener>>();
+  return {
+    addEventListener: (type, listener) => {
+      const set = listeners.get(type) ?? new Set<GenericListener>();
+      set.add(listener);
+      listeners.set(type, set);
+    },
+    removeEventListener: (type, listener) => {
+      listeners.get(type)?.delete(listener);
+    },
+    dispatchBeforeUnload: () => {
+      const event = {
+        defaultPrevented: false,
+        returnValue: undefined as unknown,
+        preventDefault() {
+          event.defaultPrevented = true;
+        },
+      };
+      for (const listener of Array.from(listeners.get("beforeunload") ?? [])) {
+        listener(event);
+      }
+      return {
+        defaultPrevented: event.defaultPrevented,
+        returnValue: event.returnValue,
+      };
+    },
+    beforeUnloadListenerCount: () => listeners.get("beforeunload")?.size ?? 0,
+  };
+}
+
+interface TurnstileRenderOptions {
+  sitekey: string;
+  callback: (token: string) => void;
+  "error-callback": () => void;
+  "expired-callback": () => void;
+}
+
+interface FakeTurnstileApi {
+  render: ReturnType<typeof vi.fn>;
+  reset: ReturnType<typeof vi.fn>;
+  remove: ReturnType<typeof vi.fn>;
+  lastOptions: () => TurnstileRenderOptions | null;
+}
+
+function createFakeTurnstileApi(): FakeTurnstileApi {
+  let latestOptions: TurnstileRenderOptions | null = null;
+  let nextWidgetIndex = 0;
+
+  return {
+    render: vi.fn((_container: unknown, options: TurnstileRenderOptions) => {
+      latestOptions = options;
+      const widgetId = `widget-${nextWidgetIndex}`;
+      nextWidgetIndex += 1;
+      return widgetId;
+    }),
+    reset: vi.fn(),
+    remove: vi.fn(),
+    lastOptions: () => latestOptions,
+  };
+}
+
+function createFakeDocumentTarget() {
+  const appendedScripts: FakeNode[] = [];
+  const head = {
+    appendChild: (node: FakeNode) => {
+      appendedScripts.push(node);
+      return node;
+    },
+  };
+  return {
+    title: DEFAULT_DOCUMENT_TITLE,
+    head,
+    appendedScripts,
+    createElement: (tagName: string) => createFakeNode(tagName),
+    querySelector: (selector: string) =>
+      appendedScripts.find(
+        (script) =>
+          !script.removed && selector === `script[src="${script.src}"]`,
+      ) ?? null,
+  };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
 }
 
 async function readIndexHtmlFromDisk(): Promise<string> {
@@ -759,5 +1059,693 @@ describe("public/index.html static contract", () => {
     expect(html).toContain("保存しません");
     expect(html).toContain("連絡先交換");
     expect(html).toContain("即切断");
+  });
+});
+
+describe("buildWebSocketUrl", () => {
+  it("builds wss/ws URLs with optional URL-encoded token", () => {
+    expect(
+      buildWebSocketUrl(
+        { protocol: "https:", host: "yoru5.example" },
+        "tok+1/2=3&4",
+      ),
+    ).toBe("wss://yoru5.example/ws?token=tok%2B1%2F2%3D3%264");
+
+    expect(
+      buildWebSocketUrl({ protocol: "http:", host: "127.0.0.1:8787" }, ""),
+    ).toBe("ws://127.0.0.1:8787/ws");
+
+    expect(
+      buildWebSocketUrl({ protocol: "http:", host: "[::1]:8787" }, undefined),
+    ).toBe("ws://[::1]:8787/ws");
+  });
+
+  it("returns null for missing or invalid host values", () => {
+    expect(buildWebSocketUrl(null, "abc")).toBeNull();
+    expect(
+      buildWebSocketUrl({ protocol: "https:", host: "" }, "abc"),
+    ).toBeNull();
+    expect(
+      buildWebSocketUrl({ protocol: "https:", host: "   " }, "abc"),
+    ).toBeNull();
+    expect(
+      buildWebSocketUrl(
+        { protocol: "https:", host: "yoru5.example/evil" },
+        "abc",
+      ),
+    ).toBeNull();
+    expect(
+      buildWebSocketUrl(
+        { protocol: "https:", host: "user@yoru5.example" },
+        "abc",
+      ),
+    ).toBeNull();
+    expect(
+      buildWebSocketUrl(
+        { protocol: "https:", host: "yoru5.example?foo=1" },
+        "abc",
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("parseServerMessage", () => {
+  it("parses all valid server protocol messages", () => {
+    expect(parseServerMessage(JSON.stringify({ type: "pong" }))).toEqual({
+      type: "pong",
+    });
+    expect(parseServerMessage(JSON.stringify({ type: "queued" }))).toEqual({
+      type: "queued",
+    });
+    expect(
+      parseServerMessage(
+        JSON.stringify({ type: "matched", durationMs: 300_000 }),
+      ),
+    ).toEqual({ type: "matched", durationMs: 300_000 });
+    expect(
+      parseServerMessage(JSON.stringify({ type: "matched", durationMs: 0 })),
+    ).toEqual({ type: "matched", durationMs: 0 });
+    expect(
+      parseServerMessage(JSON.stringify({ type: "message", text: "hello" })),
+    ).toEqual({ type: "message", text: "hello" });
+    expect(
+      parseServerMessage(JSON.stringify({ type: "error", code: "RATE_LIMIT" })),
+    ).toEqual({ type: "error", code: "RATE_LIMIT" });
+    expect(
+      parseServerMessage(JSON.stringify({ type: "error", code: "TOO_LONG" })),
+    ).toEqual({ type: "error", code: "TOO_LONG" });
+    expect(
+      parseServerMessage(
+        JSON.stringify({ type: "disconnected", reason: "TIMEOUT" }),
+      ),
+    ).toEqual({ type: "disconnected", reason: "TIMEOUT" });
+  });
+
+  it("rejects malformed payloads safely", () => {
+    for (const bad of [
+      null,
+      123,
+      "not json",
+      "null",
+      "[]",
+      JSON.stringify({ type: "unknown" }),
+      JSON.stringify({ type: "matched", durationMs: -1 }),
+      JSON.stringify({ type: "matched", durationMs: "300000" }),
+      JSON.stringify({ type: "message", text: 42 }),
+      JSON.stringify({ type: "error", code: "OTHER" }),
+      JSON.stringify({ type: "error", code: "toString" }),
+      JSON.stringify({ type: "disconnected", reason: 123 }),
+    ]) {
+      expect(parseServerMessage(bad)).toBeNull();
+    }
+  });
+});
+
+describe("formatErrorCode", () => {
+  it("formats known protocol ErrorCode values and returns null otherwise", () => {
+    const codes: readonly ErrorCode[] = ["RATE_LIMIT", "TOO_LONG"];
+    for (const code of codes) {
+      expect(formatErrorCode(code)).toBe(ERROR_CODE_MESSAGES[code]);
+    }
+    expect(formatErrorCode("UNKNOWN")).toBeNull();
+    expect(formatErrorCode("toString")).toBeNull();
+    expect(formatErrorCode("")).toBeNull();
+  });
+});
+
+describe("shouldSendOnKeydown", () => {
+  it("allows only unmodified non-composing Enter keydowns", () => {
+    expect(
+      shouldSendOnKeydown({
+        key: "Enter",
+        isComposing: false,
+        keyCode: 13,
+        shiftKey: false,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldSendOnKeydown({ key: "Enter", isComposing: true, keyCode: 13 }),
+    ).toBe(false);
+    expect(
+      shouldSendOnKeydown(
+        { key: "Enter", isComposing: false, keyCode: 13 },
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      shouldSendOnKeydown({ key: "Enter", isComposing: false, keyCode: 229 }),
+    ).toBe(false);
+    expect(shouldSendOnKeydown({ key: "Enter", shiftKey: true })).toBe(false);
+    expect(shouldSendOnKeydown({ key: "Enter", altKey: true })).toBe(false);
+    expect(shouldSendOnKeydown({ key: "Enter", ctrlKey: true })).toBe(false);
+    expect(shouldSendOnKeydown({ key: "Enter", metaKey: true })).toBe(false);
+    expect(shouldSendOnKeydown({ key: "a" })).toBe(false);
+    expect(shouldSendOnKeydown(null)).toBe(false);
+  });
+});
+
+describe("prepareOutgoingText", () => {
+  it("rejects empty or whitespace-only inputs and preserves non-empty text", () => {
+    expect(prepareOutgoingText("")).toBeNull();
+    expect(prepareOutgoingText("   \t\n ")).toBeNull();
+    expect(prepareOutgoingText(null)).toBeNull();
+    expect(prepareOutgoingText(" hello ")).toBe(" hello ");
+    expect(prepareOutgoingText("<b>xss</b>")).toBe("<b>xss</b>");
+  });
+});
+
+describe("createAppShell chat extensions", () => {
+  it("renders messages with textContent, scrolls list, toggles notice/dev button, and invokes onReenter", () => {
+    const dom = createFakeAppDom("0x4AAAAAA");
+    const onReenter = vi.fn();
+    const shell = createAppShell(dom.root, {
+      now: () => jst("2026-06-15T23:10:00.000"),
+      location: { hostname: "localhost", search: "?dev_bypass=1" },
+      reload: vi.fn(),
+      onReenter,
+    });
+
+    shell.appendMessage("self", "hello");
+    shell.appendMessage("partner", "<b>xss</b>");
+
+    const messageList = dom.elements.get("#message-list");
+    expect(messageList?.children).toHaveLength(2);
+    expect(messageList?.children[0]?.className).toBe("message message-self");
+    expect(messageList?.children[0]?.textContent).toBe("hello");
+    expect(messageList?.children[0]?.innerHTMLWrites).toBe(0);
+    expect(messageList?.children[1]?.className).toBe("message message-partner");
+    expect(messageList?.children[1]?.textContent).toBe("<b>xss</b>");
+    expect(messageList?.children[1]?.innerHTMLWrites).toBe(0);
+    expect(messageList?.scrollTop).toBe(messageList?.scrollHeight);
+
+    shell.clearMessages();
+    expect(messageList?.children).toHaveLength(0);
+
+    shell.setSystemNotice(ERROR_CODE_MESSAGES.RATE_LIMIT);
+    expect(dom.elements.get("#system-notice")?.hidden).toBe(false);
+    expect(dom.elements.get("#system-notice")?.textContent).toBe(
+      ERROR_CODE_MESSAGES.RATE_LIMIT,
+    );
+    shell.setSystemNotice("");
+    expect(dom.elements.get("#system-notice")?.hidden).toBe(true);
+
+    shell.setDevEnterDisabled(true);
+    expect(dom.elements.get("#dev-enter-button")?.disabled).toBe(true);
+    shell.setDevEnterDisabled(false);
+    expect(dom.elements.get("#dev-enter-button")?.disabled).toBe(false);
+
+    shell.setScreen("ENDED");
+    dom.elements.get("#reenter-button")?.click();
+    expect(onReenter).toHaveBeenCalledTimes(1);
+    expect(onReenter).toHaveBeenCalledWith("IDLE");
+
+    shell.destroy();
+  });
+});
+
+describe("createChatClient", () => {
+  it("runs dev-bypass connect, ping, countdown, chat I/O, IME guard, and clean ENDED without reconnecting", () => {
+    const dom = createFakeAppDom("0x4AAAAAA");
+    let nowMs = jst("2026-06-15T12:00:00.000");
+    const scheduler = new FakeIntervalScheduler();
+    const windowTarget = createFakeWindowTarget();
+    const documentTarget = createFakeDocumentTarget();
+    const sockets: FakeWebSocket[] = [];
+    const loadTurnstile = vi.fn();
+
+    let client: ReturnType<typeof createChatClient> | null = null;
+    const shell = createAppShell(dom.root, {
+      now: () => nowMs,
+      location: {
+        protocol: "http:",
+        host: "localhost:8787",
+        hostname: "localhost",
+        search: "?dev_bypass=1",
+      },
+      reload: vi.fn(),
+      onReenter: (nextScreen: string) => client?.handleReenter(nextScreen),
+    });
+
+    client = createChatClient({
+      root: dom.root,
+      shell,
+      location: {
+        protocol: "http:",
+        host: "localhost:8787",
+        hostname: "localhost",
+        search: "?dev_bypass=1",
+      },
+      now: () => nowMs,
+      createWebSocket: (url: string) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      loadTurnstile,
+      setIntervalFn: scheduler.setInterval,
+      clearIntervalFn: scheduler.clearInterval,
+      windowTarget,
+      documentTarget,
+    });
+
+    expect(loadTurnstile).not.toHaveBeenCalled();
+    expect(client.getPhase()).toBe("IDLE");
+
+    dom.elements.get("#dev-enter-button")?.click();
+    expect(client.getPhase()).toBe("CONNECTING");
+    expect(dom.elements.get("#dev-enter-button")?.disabled).toBe(true);
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]?.url).toBe("ws://localhost:8787/ws");
+
+    sockets[0]?.emitMessage({ type: "queued" });
+    expect(client.getPhase()).toBe("QUEUED");
+    expect(shell.getScreen()).toBe("QUEUED");
+    expect(windowTarget.beforeUnloadListenerCount()).toBe(1);
+
+    const unloadResult = windowTarget.dispatchBeforeUnload();
+    expect(unloadResult.defaultPrevented).toBe(true);
+    expect(unloadResult.returnValue).toBe("");
+
+    scheduler.triggerByDelay(PING_INTERVAL_MS);
+    expect(sockets[0]?.sent).toEqual([JSON.stringify({ type: "ping" })]);
+
+    sockets[0]?.emitMessage({ type: "matched", durationMs: 300_000 });
+    expect(client.getPhase()).toBe("CHATTING");
+    expect(shell.getScreen()).toBe("CHATTING");
+    expect(documentTarget.title).toBe(MATCHED_DOCUMENT_TITLE);
+    expect(dom.elements.get("#countdown")?.textContent).toBe("05:00");
+    expect(dom.elements.get("#message-input")?.focusCount).toBe(1);
+
+    nowMs += 61_000;
+    scheduler.triggerByDelay(COUNTDOWN_TICK_MS);
+    expect(dom.elements.get("#countdown")?.textContent).toBe("03:59");
+
+    sockets[0]?.emitMessage({
+      type: "message",
+      text: '<img src=x onerror="alert(1)">',
+    });
+    const list = dom.elements.get("#message-list");
+    expect(list?.children).toHaveLength(1);
+    expect(list?.children[0]?.className).toBe("message message-partner");
+    expect(list?.children[0]?.textContent).toBe(
+      '<img src=x onerror="alert(1)">',
+    );
+    expect(list?.children[0]?.innerHTMLWrites).toBe(0);
+
+    sockets[0]?.emitMessage({ type: "error", code: "RATE_LIMIT" });
+    expect(dom.elements.get("#system-notice")?.hidden).toBe(false);
+    expect(dom.elements.get("#system-notice")?.textContent).toBe(
+      ERROR_CODE_MESSAGES.RATE_LIMIT,
+    );
+    expect(client.getPhase()).toBe("CHATTING");
+
+    const input = dom.elements.get("#message-input");
+    const form = dom.elements.get("#chat-form");
+    if (!input || !form) {
+      throw new Error("Missing chat elements");
+    }
+
+    input.value = "変換中";
+    let prevented = false;
+    input.dispatch("keydown", {
+      key: "Enter",
+      isComposing: true,
+      keyCode: 13,
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(false);
+    expect(sockets[0]?.sent).toHaveLength(1);
+
+    input.dispatch("compositionstart");
+    input.dispatch("keydown", {
+      key: "Enter",
+      isComposing: false,
+      keyCode: 13,
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    form.dispatch("submit", { preventDefault: () => {} });
+    expect(sockets[0]?.sent).toHaveLength(1);
+
+    input.dispatch("compositionend");
+    input.value = "   ";
+    input.dispatch("keydown", {
+      key: "Enter",
+      isComposing: false,
+      keyCode: 13,
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(sockets[0]?.sent).toHaveLength(1);
+
+    input.value = "こんにちは";
+    prevented = false;
+    input.dispatch("keydown", {
+      key: "Enter",
+      isComposing: false,
+      keyCode: 13,
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(true);
+    expect(input.value).toBe("");
+    expect(dom.elements.get("#system-notice")?.hidden).toBe(true);
+    expect(list?.children[1]?.className).toBe("message message-self");
+    expect(list?.children[1]?.textContent).toBe("こんにちは");
+    expect(sockets[0]?.sent[1]).toBe(
+      JSON.stringify({ type: "message", text: "こんにちは" }),
+    );
+
+    nowMs += 240_000;
+    scheduler.triggerByDelay(COUNTDOWN_TICK_MS);
+    expect(dom.elements.get("#countdown")?.textContent).toBe("00:00");
+
+    sockets[0]?.emitMessage({ type: "disconnected", reason: "TIMEOUT" });
+    expect(client.getPhase()).toBe("ENDED");
+    expect(shell.getScreen()).toBe("ENDED");
+    expect(dom.elements.get("#ended-reason")?.textContent).toBe(
+      DISCONNECT_REASON_MESSAGES.TIMEOUT,
+    );
+    expect(documentTarget.title).toBe(DEFAULT_DOCUMENT_TITLE);
+    expect(windowTarget.beforeUnloadListenerCount()).toBe(0);
+    expect(scheduler.activeCount()).toBe(0);
+    expect(sockets[0]?.closeCalls).toBe(1);
+    expect(sockets).toHaveLength(1);
+
+    dom.elements.get("#reenter-button")?.click();
+    expect(client.getPhase()).toBe("IDLE");
+    expect(shell.getScreen()).toBe("IDLE");
+    expect(list?.children).toHaveLength(0);
+    expect(dom.elements.get("#countdown")?.textContent).toBe("05:00");
+    expect(dom.elements.get("#dev-enter-button")?.disabled).toBe(false);
+
+    client.destroy();
+    shell.destroy();
+  });
+
+  it("loads Turnstile only in IDLE normal mode with sitekey, handles errors/expiry, and removes on CLOSED reenter", async () => {
+    const dom = createFakeAppDom("0x4AAAAAA_LIVE");
+    let nowMs = jst("2026-06-15T23:10:00.000");
+    const turnstile = createFakeTurnstileApi();
+    const loadTurnstile = vi.fn().mockResolvedValue(turnstile);
+    const sockets: FakeWebSocket[] = [];
+    const windowTarget = createFakeWindowTarget();
+    const documentTarget = createFakeDocumentTarget();
+
+    let client: ReturnType<typeof createChatClient> | null = null;
+    const shell = createAppShell(dom.root, {
+      now: () => nowMs,
+      location: {
+        protocol: "https:",
+        host: "yoru5.example",
+        hostname: "yoru5.example",
+        search: "",
+      },
+      reload: vi.fn(),
+      onReenter: (nextScreen: string) => client?.handleReenter(nextScreen),
+    });
+
+    client = createChatClient({
+      root: dom.root,
+      shell,
+      location: {
+        protocol: "https:",
+        host: "yoru5.example",
+        hostname: "yoru5.example",
+        search: "",
+      },
+      now: () => nowMs,
+      createWebSocket: (url: string) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      loadTurnstile,
+      windowTarget,
+      documentTarget,
+    });
+
+    expect(loadTurnstile).toHaveBeenCalledTimes(1);
+    await flushMicrotasks();
+    expect(turnstile.render).toHaveBeenCalledTimes(1);
+
+    const options = turnstile.lastOptions();
+    expect(options?.sitekey).toBe("0x4AAAAAA_LIVE");
+
+    options?.["error-callback"]();
+    expect(dom.elements.get("#connection-error")?.hidden).toBe(false);
+    expect(dom.elements.get("#connection-error")?.textContent).toBe(
+      CONNECTION_ERROR_MESSAGE,
+    );
+
+    options?.["expired-callback"]();
+    expect(turnstile.reset).toHaveBeenCalledWith("widget-0");
+
+    options?.callback("token/abc+1");
+    expect(client.getPhase()).toBe("CONNECTING");
+    expect(sockets[0]?.url).toBe(
+      "wss://yoru5.example/ws?token=token%2Fabc%2B1",
+    );
+
+    sockets[0]?.emitError();
+    sockets[0]?.emitClose();
+    expect(client.getPhase()).toBe("IDLE");
+    expect(shell.getScreen()).toBe("IDLE");
+    expect(dom.elements.get("#connection-error")?.textContent).toBe(
+      CONNECTION_ERROR_MESSAGE,
+    );
+    expect(turnstile.reset).toHaveBeenCalledTimes(2);
+
+    options?.callback("token-2");
+    sockets[1]?.emitMessage({ type: "queued" });
+    sockets[1]?.emitMessage({ type: "disconnected", reason: "CLOSED" });
+    expect(client.getPhase()).toBe("ENDED");
+
+    nowMs = jst("2026-06-15T23:56:00.000");
+    dom.elements.get("#reenter-button")?.click();
+    expect(client.getPhase()).toBe("CLOSED");
+    expect(shell.getScreen()).toBe("CLOSED");
+    expect(turnstile.remove).toHaveBeenCalledWith("widget-0");
+
+    client.destroy();
+    shell.destroy();
+  });
+
+  it("never loads Turnstile when CLOSED, MULTI_TAB, or sitekey is empty", () => {
+    const loadTurnstile = vi.fn();
+
+    const closedDom = createFakeAppDom("0x4AAAAAA");
+    const closedShell = createAppShell(closedDom.root, {
+      now: () => jst("2026-06-15T12:00:00.000"),
+      location: { hostname: "yoru5.example", search: "" },
+    });
+    const closedClient = createChatClient({
+      root: closedDom.root,
+      shell: closedShell,
+      loadTurnstile,
+    });
+    expect(closedClient.getPhase()).toBe("CLOSED");
+
+    const blockedDom = createFakeAppDom("0x4AAAAAA");
+    const blockedShell = createAppShell(blockedDom.root, {
+      now: () => jst("2026-06-15T23:10:00.000"),
+      location: { hostname: "yoru5.example", search: "" },
+      isBlocked: () => true,
+    });
+    const blockedClient = createChatClient({
+      root: blockedDom.root,
+      shell: blockedShell,
+      loadTurnstile,
+    });
+    expect(blockedClient.getPhase()).toBe("MULTI_TAB");
+
+    const emptyKeyDom = createFakeAppDom("");
+    const emptyKeyShell = createAppShell(emptyKeyDom.root, {
+      now: () => jst("2026-06-15T23:10:00.000"),
+      location: { hostname: "yoru5.example", search: "" },
+    });
+    const emptyKeyClient = createChatClient({
+      root: emptyKeyDom.root,
+      shell: emptyKeyShell,
+      loadTurnstile,
+    });
+    expect(emptyKeyClient.getPhase()).toBe("IDLE");
+    expect(loadTurnstile).not.toHaveBeenCalled();
+
+    closedClient.destroy();
+    blockedClient.destroy();
+    emptyKeyClient.destroy();
+    closedShell.destroy();
+    blockedShell.destroy();
+    emptyKeyShell.destroy();
+  });
+
+  it("injects default Turnstile script once and renders on script load", async () => {
+    const dom = createFakeAppDom("0x4AAAAAA_SCRIPT");
+    const documentTarget = createFakeDocumentTarget();
+    const windowTarget = createFakeWindowTarget();
+    const turnstile = createFakeTurnstileApi();
+
+    const shell = createAppShell(dom.root, {
+      now: () => jst("2026-06-15T23:10:00.000"),
+      location: { hostname: "yoru5.example", search: "" },
+    });
+
+    const client = createChatClient({
+      root: dom.root,
+      shell,
+      location: {
+        protocol: "https:",
+        host: "yoru5.example",
+        hostname: "yoru5.example",
+        search: "",
+      },
+      windowTarget,
+      documentTarget,
+    });
+
+    expect(documentTarget.appendedScripts).toHaveLength(1);
+    const script = documentTarget.appendedScripts[0];
+    expect(script?.src).toBe(TURNSTILE_SCRIPT_URL);
+    expect(script?.async).toBe(true);
+    expect(script?.defer).toBe(true);
+
+    windowTarget.turnstile = turnstile;
+    script?.dispatch("load");
+    await flushMicrotasks();
+
+    expect(turnstile.render).toHaveBeenCalledTimes(1);
+
+    client.destroy();
+    shell.destroy();
+  });
+
+  it("handles leave buttons once, fallback SELF_LEFT on close/error, unexpected close, and blockByOtherTab", async () => {
+    const dom = createFakeAppDom("0x4AAAAAA");
+    const scheduler = new FakeIntervalScheduler();
+    const windowTarget = createFakeWindowTarget();
+    const documentTarget = createFakeDocumentTarget();
+    const sockets: FakeWebSocket[] = [];
+
+    let client: ReturnType<typeof createChatClient> | null = null;
+    const shell = createAppShell(dom.root, {
+      now: () => jst("2026-06-15T12:00:00.000"),
+      location: {
+        protocol: "http:",
+        host: "127.0.0.1:8787",
+        hostname: "127.0.0.1",
+        search: "?dev_bypass=1",
+      },
+      onReenter: (nextScreen: string) => client?.handleReenter(nextScreen),
+    });
+
+    client = createChatClient({
+      root: dom.root,
+      shell,
+      location: {
+        protocol: "http:",
+        host: "127.0.0.1:8787",
+        hostname: "127.0.0.1",
+        search: "?dev_bypass=1",
+      },
+      createWebSocket: (url: string) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      setIntervalFn: scheduler.setInterval,
+      clearIntervalFn: scheduler.clearInterval,
+      windowTarget,
+      documentTarget,
+    });
+
+    dom.elements.get("#dev-enter-button")?.click();
+    sockets[0]?.emitMessage({ type: "queued" });
+    dom.elements.get("#queued-leave-button")?.click();
+    dom.elements.get("#queued-leave-button")?.click();
+    expect(sockets[0]?.sent).toEqual([JSON.stringify({ type: "leave" })]);
+
+    sockets[0]?.emitClose();
+    expect(client.getPhase()).toBe("ENDED");
+    expect(dom.elements.get("#ended-reason")?.textContent).toBe(
+      DISCONNECT_REASON_MESSAGES.SELF_LEFT,
+    );
+
+    dom.elements.get("#reenter-button")?.click();
+    dom.elements.get("#dev-enter-button")?.click();
+    sockets[1]?.emitMessage({ type: "matched", durationMs: 300_000 });
+    if (sockets[1]) {
+      sockets[1].throwOnSend = true;
+    }
+    dom.elements.get("#chat-leave-button")?.click();
+    expect(client.getPhase()).toBe("ENDED");
+    expect(dom.elements.get("#ended-reason")?.textContent).toBe(
+      DISCONNECT_REASON_MESSAGES.SELF_LEFT,
+    );
+
+    dom.elements.get("#reenter-button")?.click();
+    dom.elements.get("#dev-enter-button")?.click();
+    sockets[2]?.emitMessage({ type: "matched", durationMs: 300_000 });
+    sockets[2]?.emitClose();
+    expect(client.getPhase()).toBe("ENDED");
+    expect(dom.elements.get("#ended-reason")?.textContent).toBe(
+      "チャットが終了しました。",
+    );
+    expect(sockets).toHaveLength(3);
+
+    dom.elements.get("#reenter-button")?.click();
+    dom.elements.get("#dev-enter-button")?.click();
+    sockets[3]?.emitMessage({ type: "matched", durationMs: 300_000 });
+    client.blockByOtherTab();
+    expect(client.getPhase()).toBe("MULTI_TAB");
+    expect(shell.getScreen()).toBe("MULTI_TAB");
+    expect(documentTarget.title).toBe(DEFAULT_DOCUMENT_TITLE);
+    expect(windowTarget.beforeUnloadListenerCount()).toBe(0);
+    expect(scheduler.activeCount()).toBe(0);
+    expect(sockets[3]?.closeCalls).toBe(1);
+
+    client.destroy();
+    shell.destroy();
+  });
+
+  it("does not mount Turnstile if blocked by another tab before Turnstile resolves", async () => {
+    const dom = createFakeAppDom("0x4AAAAAA_LATE");
+    const turnstile = createFakeTurnstileApi();
+    let resolveTurnstile: (api: FakeTurnstileApi) => void = () => {};
+    const loadTurnstile = vi.fn(
+      () =>
+        new Promise<FakeTurnstileApi>((resolve) => {
+          resolveTurnstile = resolve;
+        }),
+    );
+
+    const shell = createAppShell(dom.root, {
+      now: () => jst("2026-06-15T23:10:00.000"),
+      location: { hostname: "yoru5.example", search: "" },
+    });
+    const client = createChatClient({
+      root: dom.root,
+      shell,
+      loadTurnstile,
+    });
+
+    client.blockByOtherTab();
+    resolveTurnstile(turnstile);
+    await flushMicrotasks();
+
+    expect(turnstile.render).not.toHaveBeenCalled();
+    expect(client.getPhase()).toBe("MULTI_TAB");
+
+    client.destroy();
+    shell.destroy();
   });
 });
