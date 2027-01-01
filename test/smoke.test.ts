@@ -26,12 +26,13 @@ describe("scaffold smoke tests", () => {
     expect(await response.text()).toBe("Not Found");
   });
 
-  it("returns 501 from ChatRoom stub", async () => {
+  it("returns 426 for non-WebSocket requests to ChatRoom", async () => {
     const room = new ChatRoom();
     const request = new Request("https://yoru5.example/ws");
     const response = room.fetch(request);
 
-    expect(response.status).toBe(501);
-    expect(await response.text()).toBe("Not Implemented");
+    expect(response.status).toBe(426);
+    expect(response.headers.get("Upgrade")).toBe("websocket");
+    expect(await response.text()).toBe("Upgrade Required");
   });
 });
