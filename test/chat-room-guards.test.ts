@@ -572,18 +572,54 @@ describe("ChatRoom timers and moderation guards", () => {
       ]);
     });
 
-    it("terminates sender with VIOLATION and partner with PARTNER_LEFT on NG_WORDS and DETECT_PATTERNS", () => {
+    it("masks NG_WORDS on partner delivery while keeping sessions and timers active", () => {
       const { connectSocket } = createGuardHarness({
         MAX_CONNECTIONS: "2",
         DEV_BYPASS_HOURS: "true",
-        NG_WORDS: "BadWord, forbidden",
+        NG_WORDS: "BadWord, くそ",
+        DETECT_PATTERNS: "https?://\\S+\n@[a-z0-9_]+",
+      });
+
+      const alice = connectSocket();
+      const bob = connectSocket();
+
+      sendJson(alice, { type: "message", text: "hello bAdWoRd やくそく" });
+
+      expect(alice.sentMessages).toEqual([
+        { type: "queued" },
+        { type: "matched", durationMs: CHAT_DURATION_MS },
+      ]);
+      expect(bob.sentMessages).toEqual([
+        { type: "queued" },
+        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "message", text: "hello ******* や**く" },
+      ]);
+      expect(alice.closeCalls).toBe(0);
+      expect(bob.closeCalls).toBe(0);
+      expect(alice.readyState).toBe(1);
+      expect(bob.readyState).toBe(1);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      sendJson(bob, { type: "message", text: "still connected" });
+      expect(alice.sentMessages).toEqual([
+        { type: "queued" },
+        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "message", text: "still connected" },
+      ]);
+    });
+
+    it("terminates sender with VIOLATION and partner with PARTNER_LEFT on DETECT_PATTERNS", () => {
+      const { connectSocket } = createGuardHarness({
+        MAX_CONNECTIONS: "2",
+        DEV_BYPASS_HOURS: "true",
+        NG_WORDS: "BadWord, example",
         DETECT_PATTERNS: "[unclosed(\nhttps?://\\S+\n@[a-z0-9_]+",
       });
 
       const alice = connectSocket();
       const bob = connectSocket();
 
-      sendJson(alice, { type: "message", text: "hello bAdWoRd world" });
+      sendJson(alice, { type: "message", text: "dm me @example_id" });
 
       expect(alice.sentMessages).toEqual([
         { type: "queued" },
@@ -597,25 +633,6 @@ describe("ChatRoom timers and moderation guards", () => {
       ]);
       expect(alice.closeCalls).toBe(1);
       expect(bob.closeCalls).toBe(1);
-      expect(vi.getTimerCount()).toBe(0);
-
-      const charlie = connectSocket();
-      const dave = connectSocket();
-
-      sendJson(charlie, { type: "message", text: "dm me @example_id" });
-
-      expect(charlie.sentMessages).toEqual([
-        { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
-        { type: "disconnected", reason: "VIOLATION" },
-      ]);
-      expect(dave.sentMessages).toEqual([
-        { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
-        { type: "disconnected", reason: "PARTNER_LEFT" },
-      ]);
-      expect(charlie.closeCalls).toBe(1);
-      expect(dave.closeCalls).toBe(1);
       expect(vi.getTimerCount()).toBe(0);
     });
   });

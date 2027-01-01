@@ -11,29 +11,81 @@ import {
 } from "../src/moderation";
 
 describe("parseModerationRules", () => {
-  it("returns empty rules when environment variables are unset or blank", () => {
-    expect(parseModerationRules({})).toEqual({
-      ngWords: [],
-      detectPatterns: [],
+  it("leaves messages unchanged when environment variables are unset or blank", () => {
+    const unsetRules = parseModerationRules({});
+    const blankRules = parseModerationRules({
+      NG_WORDS: " , \n \r\n , ",
+      DETECT_PATTERNS: " \n\r\n ",
+    });
+
+    expect(
+      checkMessageContent("visit https://example.test @user", unsetRules),
+    ).toEqual({
+      kind: "allow",
+      text: "visit https://example.test @user",
     });
     expect(
-      parseModerationRules({
-        NG_WORDS: " , \n \r\n , ",
-        DETECT_PATTERNS: " \n\r\n ",
-      }),
+      checkMessageContent("visit https://example.test @user", blankRules),
     ).toEqual({
-      ngWords: [],
-      detectPatterns: [],
+      kind: "allow",
+      text: "visit https://example.test @user",
     });
   });
 
-  it("parses comma and newline separated NG words with trimming, lowercasing, and deduplication", () => {
+  it("masks comma, newline, duplicate, and case-insensitive NG words with * per Unicode code point", () => {
     const rules = parseModerationRules({
-      NG_WORDS: " SpamWord, bad phrase\nSPAMWORD\r\n禁則語 , ",
+      NG_WORDS: " SpamWord, bad phrase\nSPAMWORD\r\nくそ , 😀a , 💩 ",
     });
 
-    expect(rules.ngWords).toEqual(["spamword", "bad phrase", "禁則語"]);
-    expect(rules.detectPatterns).toEqual([]);
+    expect(checkMessageContent("やくそく", rules)).toEqual({
+      kind: "allow",
+      text: "や**く",
+    });
+    expect(
+      checkMessageContent(
+        "SPAMWORD and Bad Phrase and spamword and くそ",
+        rules,
+      ),
+    ).toEqual({
+      kind: "allow",
+      text: "******** and ********** and ******** and **",
+    });
+    expect(checkMessageContent("hi 😀A and 💩!", rules)).toEqual({
+      kind: "allow",
+      text: "hi ** and *!",
+    });
+  });
+
+  it("matches longer NG words before shorter prefixes", () => {
+    const rules = parseModerationRules({
+      NG_WORDS: "しね, しねば",
+    });
+
+    expect(checkMessageContent("しねばいい", rules)).toEqual({
+      kind: "allow",
+      text: "***いい",
+    });
+    expect(checkMessageContent("しね", rules)).toEqual({
+      kind: "allow",
+      text: "**",
+    });
+  });
+
+  it("matches regex metacharacters in NG words literally", () => {
+    const rules = parseModerationRules({
+      NG_WORDS: "a+b, (test), foo.bar, [x], $100, a\\b, foo-bar",
+    });
+
+    expect(
+      checkMessageContent("a+b (test) foo.bar [x] $100 a\\b foo-bar", rules),
+    ).toEqual({
+      kind: "allow",
+      text: "*** ****** ******* *** **** *** *******",
+    });
+    expect(checkMessageContent("aaab test fooxbar x 100 ab", rules)).toEqual({
+      kind: "allow",
+      text: "aaab test fooxbar x 100 ab",
+    });
   });
 
   it("parses newline separated regex patterns and skips invalid regexes without logging", () => {
@@ -47,7 +99,6 @@ describe("parseModerationRules", () => {
           "https?://\\S+\n[invalid-regex\n@[a-z0-9_]+\r\n(unclosed\ndiscord\\.gg/\\S+",
       });
 
-      expect(rules.detectPatterns).toHaveLength(3);
       expect(checkMessageContent("visit HTTPS://example.test", rules)).toEqual({
         kind: "violation",
       });
@@ -141,22 +192,24 @@ describe("checkMessageContent", () => {
     });
   });
 
-  it("returns violation for case-insensitive NG word substrings and regex matches", () => {
+  it("masks NG words while returning violation for DETECT_PATTERNS even when NG words also match", () => {
     const rules = parseModerationRules({
-      NG_WORDS: "forbidden, 連絡先",
+      NG_WORDS: "forbidden, line, 連絡先",
       DETECT_PATTERNS: "line\\s*id\\s*[:=]?\\s*[a-z0-9_]+",
     });
 
     expect(checkMessageContent("This is FORBIDDEN here", rules)).toEqual({
-      kind: "violation",
+      kind: "allow",
+      text: "This is ********* here",
     });
     expect(checkMessageContent("連絡先を教えて", rules)).toEqual({
-      kind: "violation",
+      kind: "allow",
+      text: "***を教えて",
     });
     expect(checkMessageContent("LINE ID: sample_99", rules)).toEqual({
       kind: "violation",
     });
-    expect(checkMessageContent("LINE ID: sample_99", rules)).toEqual({
+    expect(checkMessageContent("forbidden LINE ID: sample_99", rules)).toEqual({
       kind: "violation",
     });
   });
