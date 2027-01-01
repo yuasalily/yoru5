@@ -6,7 +6,7 @@ export const RATE_LIMIT_THRESHOLD = 5;
 export const RATE_LIMIT_VIOLATION_THRESHOLD = 3;
 
 export interface ModerationRules {
-  readonly ngWords: readonly string[];
+  readonly ngWordPattern: RegExp | null;
   readonly detectPatterns: readonly RegExp[];
 }
 
@@ -30,19 +30,36 @@ export type RateLimitResult =
     }
   | { readonly kind: "violation"; readonly state: RateLimitState };
 
-function parseNgWords(raw: string | undefined): readonly string[] {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function parseNgWordPattern(raw: string | undefined): RegExp | null {
   if (!raw) {
-    return [];
+    return null;
   }
 
-  const words = new Set<string>();
+  const seen = new Set<string>();
+  const words: string[] = [];
   for (const part of raw.split(/[\r\n,]+/)) {
-    const trimmed = part.trim().toLowerCase();
-    if (trimmed.length > 0) {
-      words.add(trimmed);
+    const trimmed = part.trim();
+    if (trimmed.length === 0) {
+      continue;
     }
+    const normalized = trimmed.toLowerCase();
+    if (seen.has(normalized)) {
+      continue;
+    }
+    seen.add(normalized);
+    words.push(trimmed);
   }
-  return [...words];
+
+  if (words.length === 0) {
+    return null;
+  }
+
+  words.sort((a, b) => b.length - a.length);
+  return new RegExp(words.map(escapeRegExp).join("|"), "giu");
 }
 
 function parseDetectPatterns(raw: string | undefined): readonly RegExp[] {
@@ -67,7 +84,7 @@ export function parseModerationRules(
   env: Pick<Env, "NG_WORDS" | "DETECT_PATTERNS">,
 ): ModerationRules {
   return {
-    ngWords: parseNgWords(env.NG_WORDS),
+    ngWordPattern: parseNgWordPattern(env.NG_WORDS),
     detectPatterns: parseDetectPatterns(env.DETECT_PATTERNS),
   };
 }
@@ -94,22 +111,20 @@ export function checkMessageContent(
     return { kind: "error", code: "TOO_LONG" };
   }
 
-  if (rules.ngWords.length > 0) {
-    const normalized = text.toLowerCase();
-    for (const word of rules.ngWords) {
-      if (normalized.includes(word)) {
-        return { kind: "violation" };
-      }
-    }
-  }
-
   for (const pattern of rules.detectPatterns) {
     if (pattern.test(text)) {
       return { kind: "violation" };
     }
   }
 
-  return { kind: "allow", text };
+  const sanitizedText =
+    rules.ngWordPattern === null
+      ? text
+      : text.replace(rules.ngWordPattern, (match) =>
+          "*".repeat([...match].length),
+        );
+
+  return { kind: "allow", text: sanitizedText };
 }
 
 export function createRateLimitState(): RateLimitState {
