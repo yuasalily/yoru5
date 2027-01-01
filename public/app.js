@@ -4,8 +4,16 @@ const MS_PER_DAY = 24 * MS_PER_HOUR;
 const JST_OFFSET_MS = 9 * MS_PER_HOUR;
 const OPEN_MS_OF_DAY = 23 * MS_PER_HOUR;
 const LAST_ORDER_MS_OF_DAY = 23 * MS_PER_HOUR + 55 * MS_PER_MINUTE;
+const DEFAULT_CHAT_DURATION_MS = 300_000;
 
 const DEFAULT_DISCONNECT_MESSAGE = "チャットが終了しました。";
+
+export const DEFAULT_DOCUMENT_TITLE = "yoru5";
+export const MATCHED_DOCUMENT_TITLE = "● マッチしました - yoru5";
+export const PING_INTERVAL_MS = 15_000;
+export const COUNTDOWN_TICK_MS = 250;
+export const TURNSTILE_SCRIPT_URL =
+  "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
 export const SCREEN_STATES = Object.freeze([
   "CLOSED",
@@ -26,10 +34,17 @@ export const DISCONNECT_REASON_MESSAGES = Object.freeze({
   CLOSED: "本日の営業時間が終了したため、チャットを終了しました。",
 });
 
+export const ERROR_CODE_MESSAGES = Object.freeze({
+  RATE_LIMIT: "送信ペースが速すぎます。少し待ってから送信してください。",
+  TOO_LONG: "メッセージは200文字以内で入力してください。",
+});
+
 export const CONNECTION_ERROR_MESSAGE =
   "混雑中または本日の受付を終了しました。";
 
 export const TAB_GUARD_CHANNEL_NAME = "yoru5-tab-guard";
+
+const turnstileLoadCache = new WeakMap();
 
 export function isEntryOpen(nowMs) {
   if (typeof nowMs !== "number" || !Number.isFinite(nowMs)) {
@@ -91,6 +106,100 @@ export function formatDisconnectReason(reason) {
     return DISCONNECT_REASON_MESSAGES[reason];
   }
   return DEFAULT_DISCONNECT_MESSAGE;
+}
+
+export function formatErrorCode(code) {
+  if (typeof code === "string" && Object.hasOwn(ERROR_CODE_MESSAGES, code)) {
+    return ERROR_CODE_MESSAGES[code];
+  }
+  return null;
+}
+
+export function buildWebSocketUrl(locationLike, token) {
+  if (!locationLike || typeof locationLike.host !== "string") {
+    return null;
+  }
+  const host = locationLike.host.trim();
+  if (host.length === 0 || /[\s/?#@\\]/.test(host)) {
+    return null;
+  }
+  const protocol = locationLike.protocol === "https:" ? "wss:" : "ws:";
+  try {
+    const parsed = new URL(`${protocol}//${host}/ws`);
+    if (parsed.pathname !== "/ws" || parsed.hostname.length === 0) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  const query =
+    typeof token === "string" && token.length > 0
+      ? `?token=${encodeURIComponent(token)}`
+      : "";
+  return `${protocol}//${host}/ws${query}`;
+}
+
+export function parseServerMessage(raw) {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+
+  switch (parsed.type) {
+    case "pong":
+      return { type: "pong" };
+    case "queued":
+      return { type: "queued" };
+    case "matched":
+      return typeof parsed.durationMs === "number" &&
+        Number.isFinite(parsed.durationMs) &&
+        parsed.durationMs >= 0
+        ? { type: "matched", durationMs: parsed.durationMs }
+        : null;
+    case "message":
+      return typeof parsed.text === "string"
+        ? { type: "message", text: parsed.text }
+        : null;
+    case "error":
+      return typeof parsed.code === "string" &&
+        Object.hasOwn(ERROR_CODE_MESSAGES, parsed.code)
+        ? { type: "error", code: parsed.code }
+        : null;
+    case "disconnected":
+      return typeof parsed.reason === "string"
+        ? { type: "disconnected", reason: parsed.reason }
+        : null;
+    default:
+      return null;
+  }
+}
+
+export function shouldSendOnKeydown(event, isComposing = false) {
+  return (
+    event?.key === "Enter" &&
+    event.isComposing !== true &&
+    !isComposing &&
+    event.keyCode !== 229 &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey
+  );
+}
+
+export function prepareOutgoingText(rawText) {
+  if (typeof rawText !== "string" || rawText.trim().length === 0) {
+    return null;
+  }
+  return rawText;
 }
 
 export function createTabGuard({ channel, tabId, openedAt, onBlocked }) {
@@ -180,12 +289,21 @@ export function createAppShell(root, deps = {}) {
       }
     });
   const isBlocked = deps.isBlocked ?? (() => false);
+  const createElement =
+    deps.createElement ??
+    (root.ownerDocument?.createElement
+      ? root.ownerDocument.createElement.bind(root.ownerDocument)
+      : typeof document !== "undefined"
+        ? document.createElement.bind(document)
+        : null);
 
   const sections = Array.from(root.querySelectorAll("[data-screen]"));
   const turnstileContainer = root.querySelector("#turnstile-container");
   const devEnterButton = root.querySelector("#dev-enter-button");
   const connectionErrorEl = root.querySelector("#connection-error");
   const countdownEl = root.querySelector("#countdown");
+  const messageListEl = root.querySelector("#message-list");
+  const systemNoticeEl = root.querySelector("#system-notice");
   const endedReasonEl = root.querySelector("#ended-reason");
   const reloadButton = root.querySelector("#reload-button");
   const reenterButton = root.querySelector("#reenter-button");
@@ -238,19 +356,68 @@ export function createAppShell(root, deps = {}) {
     countdownEl.textContent = formatRemainingTime(remainingMs);
   };
 
+  const appendMessage = (sender, text) => {
+    if (
+      !messageListEl ||
+      !createElement ||
+      (sender !== "self" && sender !== "partner")
+    ) {
+      return;
+    }
+    const item = createElement("div");
+    item.className = `message message-${sender}`;
+    item.textContent = text;
+    messageListEl.appendChild(item);
+    if (typeof messageListEl.scrollHeight === "number") {
+      messageListEl.scrollTop = messageListEl.scrollHeight;
+    }
+  };
+
+  const clearMessages = () => {
+    if (!messageListEl) {
+      return;
+    }
+    if (typeof messageListEl.replaceChildren === "function") {
+      messageListEl.replaceChildren();
+    } else {
+      messageListEl.textContent = "";
+    }
+  };
+
+  const setSystemNotice = (message) => {
+    if (!systemNoticeEl) {
+      return;
+    }
+    if (typeof message === "string" && message.length > 0) {
+      systemNoticeEl.textContent = message;
+      systemNoticeEl.hidden = false;
+    } else {
+      systemNoticeEl.textContent = "";
+      systemNoticeEl.hidden = true;
+    }
+  };
+
+  const setDevEnterDisabled = (disabled) => {
+    if (!devEnterButton) {
+      return;
+    }
+    devEnterButton.disabled = Boolean(disabled);
+  };
+
   const handleReloadClick = () => {
     reload();
   };
 
   const handleReenterClick = () => {
     setConnectionError("");
-    setScreen(
+    const nextScreen = setScreen(
       resolveInitialScreen({
         nowMs: now(),
         location: locationLike,
         blockedByOtherTab: Boolean(isBlocked()),
       }),
     );
+    deps.onReenter?.(nextScreen);
   };
 
   reloadButton?.addEventListener("click", handleReloadClick);
@@ -270,12 +437,608 @@ export function createAppShell(root, deps = {}) {
     setEndedReason,
     setConnectionError,
     setCountdown,
+    appendMessage,
+    clearMessages,
+    setSystemNotice,
+    setDevEnterDisabled,
     getSiteKey: () => (turnstileContainer?.dataset?.sitekey ?? "").trim(),
     isDevBypass: () => devBypass,
     destroy: () => {
       reloadButton?.removeEventListener("click", handleReloadClick);
       reenterButton?.removeEventListener("click", handleReenterClick);
     },
+  };
+}
+
+function loadBrowserTurnstile(documentTarget, windowTarget) {
+  if (
+    windowTarget?.turnstile &&
+    typeof windowTarget.turnstile.render === "function"
+  ) {
+    return Promise.resolve(windowTarget.turnstile);
+  }
+  if (!documentTarget || typeof documentTarget.createElement !== "function") {
+    return Promise.reject(new Error("Turnstile is unavailable"));
+  }
+  const existingPromise = turnstileLoadCache.get(documentTarget);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const promise = new Promise((resolve, reject) => {
+    const existingScript = documentTarget.querySelector?.(
+      `script[src="${TURNSTILE_SCRIPT_URL}"]`,
+    );
+    const script = existingScript ?? documentTarget.createElement("script");
+
+    const cleanup = () => {
+      script.removeEventListener("load", onLoad);
+      script.removeEventListener("error", onError);
+    };
+
+    const onLoad = () => {
+      cleanup();
+      if (
+        windowTarget?.turnstile &&
+        typeof windowTarget.turnstile.render === "function"
+      ) {
+        resolve(windowTarget.turnstile);
+      } else {
+        turnstileLoadCache.delete(documentTarget);
+        reject(new Error("Turnstile failed to initialize"));
+      }
+    };
+
+    const onError = () => {
+      cleanup();
+      turnstileLoadCache.delete(documentTarget);
+      if (!existingScript && typeof script.remove === "function") {
+        script.remove();
+      }
+      reject(new Error("Failed to load Turnstile script"));
+    };
+
+    script.addEventListener("load", onLoad);
+    script.addEventListener("error", onError);
+
+    if (!existingScript) {
+      script.src = TURNSTILE_SCRIPT_URL;
+      script.async = true;
+      script.defer = true;
+      const parent =
+        documentTarget.head ??
+        documentTarget.documentElement ??
+        documentTarget.body;
+      if (!parent || typeof parent.appendChild !== "function") {
+        cleanup();
+        turnstileLoadCache.delete(documentTarget);
+        reject(new Error("Unable to mount Turnstile script"));
+        return;
+      }
+      parent.appendChild(script);
+    }
+  });
+
+  turnstileLoadCache.set(documentTarget, promise);
+  return promise;
+}
+
+export function createChatClient(options) {
+  const {
+    root,
+    shell,
+    location = typeof window !== "undefined"
+      ? window.location
+      : { protocol: "http:", host: "", hostname: "", search: "" },
+    now = () => Date.now(),
+    createWebSocket = (url) => new WebSocket(url),
+    loadTurnstile,
+    setIntervalFn = (fn, ms) => globalThis.setInterval(fn, ms),
+    clearIntervalFn = (id) => globalThis.clearInterval(id),
+    windowTarget = typeof window !== "undefined" ? window : null,
+    documentTarget = typeof document !== "undefined" ? document : null,
+  } = options;
+
+  const resolveTurnstile =
+    loadTurnstile ?? (() => loadBrowserTurnstile(documentTarget, windowTarget));
+
+  const turnstileContainer = root.querySelector("#turnstile-container");
+  const devEnterButton = root.querySelector("#dev-enter-button");
+  const queuedLeaveButton = root.querySelector("#queued-leave-button");
+  const chatLeaveButton = root.querySelector("#chat-leave-button");
+  const chatForm = root.querySelector("#chat-form");
+  const messageInput = root.querySelector("#message-input");
+
+  let phase = shell.getScreen();
+  let socket = null;
+  let detachSocket = null;
+  let pingTimerId = null;
+  let countdownTimerId = null;
+  let beforeUnloadAttached = false;
+  let leaveRequested = false;
+  let isComposing = false;
+  let turnstileApi = null;
+  let turnstileWidgetId = null;
+  let turnstileMountSeq = 0;
+  let destroyed = false;
+
+  const handleBeforeUnload = (event) => {
+    event.preventDefault();
+    event.returnValue = "";
+  };
+
+  const ensureBeforeUnload = () => {
+    if (beforeUnloadAttached || !windowTarget) {
+      return;
+    }
+    windowTarget.addEventListener("beforeunload", handleBeforeUnload);
+    beforeUnloadAttached = true;
+  };
+
+  const clearPingTimer = () => {
+    if (pingTimerId !== null) {
+      clearIntervalFn(pingTimerId);
+      pingTimerId = null;
+    }
+  };
+
+  const clearCountdownTimer = () => {
+    if (countdownTimerId !== null) {
+      clearIntervalFn(countdownTimerId);
+      countdownTimerId = null;
+    }
+  };
+
+  const ensurePingTimer = () => {
+    if (pingTimerId !== null) {
+      return;
+    }
+    pingTimerId = setIntervalFn(() => {
+      if (
+        (phase !== "QUEUED" && phase !== "CHATTING") ||
+        !socket ||
+        socket.readyState !== 1
+      ) {
+        return;
+      }
+      try {
+        socket.send(JSON.stringify({ type: "ping" }));
+      } catch {}
+    }, PING_INTERVAL_MS);
+  };
+
+  const cleanupSession = () => {
+    clearPingTimer();
+    clearCountdownTimer();
+    if (beforeUnloadAttached) {
+      windowTarget?.removeEventListener("beforeunload", handleBeforeUnload);
+      beforeUnloadAttached = false;
+    }
+    if (documentTarget) {
+      documentTarget.title = DEFAULT_DOCUMENT_TITLE;
+    }
+    leaveRequested = false;
+    if (socket) {
+      const currentSocket = socket;
+      socket = null;
+      detachSocket?.();
+      detachSocket = null;
+      if (currentSocket.readyState === 0 || currentSocket.readyState === 1) {
+        try {
+          currentSocket.close();
+        } catch {}
+      }
+    }
+  };
+
+  const resetTurnstileWidget = () => {
+    if (
+      turnstileApi &&
+      turnstileWidgetId !== null &&
+      turnstileWidgetId !== undefined &&
+      typeof turnstileApi.reset === "function"
+    ) {
+      turnstileApi.reset(turnstileWidgetId);
+    }
+  };
+
+  const removeTurnstileWidget = () => {
+    turnstileMountSeq += 1;
+    if (
+      turnstileApi &&
+      turnstileWidgetId !== null &&
+      turnstileWidgetId !== undefined &&
+      typeof turnstileApi.remove === "function"
+    ) {
+      turnstileApi.remove(turnstileWidgetId);
+    }
+    turnstileWidgetId = null;
+  };
+
+  const failConnecting = () => {
+    if (phase !== "CONNECTING") {
+      return;
+    }
+    cleanupSession();
+    phase = "IDLE";
+    shell.setScreen("IDLE");
+    shell.setDevEnterDisabled(false);
+    resetTurnstileWidget();
+    shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
+  };
+
+  const endSession = (reason) => {
+    if (phase === "ENDED" || phase === "MULTI_TAB" || destroyed) {
+      return;
+    }
+    cleanupSession();
+    phase = "ENDED";
+    if (messageInput) {
+      messageInput.value = "";
+    }
+    isComposing = false;
+    shell.setEndedReason(reason);
+    shell.setScreen("ENDED");
+  };
+
+  const enterQueued = () => {
+    if (phase !== "CONNECTING") {
+      return;
+    }
+    phase = "QUEUED";
+    shell.setScreen("QUEUED");
+    ensurePingTimer();
+    ensureBeforeUnload();
+  };
+
+  const enterChatting = (durationMs) => {
+    if (phase !== "CONNECTING" && phase !== "QUEUED") {
+      return;
+    }
+    phase = "CHATTING";
+    shell.clearMessages();
+    shell.setSystemNotice("");
+    shell.setScreen("CHATTING");
+    if (documentTarget) {
+      documentTarget.title = MATCHED_DOCUMENT_TITLE;
+    }
+
+    const deadlineMs = now() + durationMs;
+    shell.setCountdown(durationMs);
+    clearCountdownTimer();
+    if (durationMs > 0) {
+      countdownTimerId = setIntervalFn(() => {
+        const remainingMs = deadlineMs - now();
+        shell.setCountdown(remainingMs);
+        if (remainingMs <= 0) {
+          clearCountdownTimer();
+        }
+      }, COUNTDOWN_TICK_MS);
+    }
+
+    ensurePingTimer();
+    ensureBeforeUnload();
+    if (typeof messageInput?.focus === "function") {
+      messageInput.focus();
+    }
+  };
+
+  const handleServerMessage = (event) => {
+    if (destroyed) {
+      return;
+    }
+    const message = parseServerMessage(event?.data);
+    if (!message) {
+      return;
+    }
+    switch (message.type) {
+      case "pong":
+        return;
+      case "queued":
+        enterQueued();
+        return;
+      case "matched":
+        enterChatting(message.durationMs);
+        return;
+      case "message":
+        if (phase === "CHATTING") {
+          shell.appendMessage("partner", message.text);
+        }
+        return;
+      case "error":
+        if (phase === "CHATTING") {
+          const notice = formatErrorCode(message.code);
+          if (notice) {
+            shell.setSystemNotice(notice);
+          }
+        }
+        return;
+      case "disconnected":
+        if (
+          phase === "CONNECTING" ||
+          phase === "QUEUED" ||
+          phase === "CHATTING"
+        ) {
+          endSession(message.reason);
+        }
+        return;
+    }
+  };
+
+  const connect = (token) => {
+    if (destroyed || phase !== "IDLE") {
+      return;
+    }
+    const wsUrl = buildWebSocketUrl(location, token);
+    if (!wsUrl) {
+      shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
+      resetTurnstileWidget();
+      return;
+    }
+
+    phase = "CONNECTING";
+    leaveRequested = false;
+    shell.setDevEnterDisabled(true);
+    shell.setConnectionError("");
+
+    let nextSocket;
+    try {
+      nextSocket = createWebSocket(wsUrl);
+    } catch {
+      failConnecting();
+      return;
+    }
+
+    const onMessage = (event) => {
+      if (socket !== nextSocket) {
+        return;
+      }
+      handleServerMessage(event);
+    };
+
+    const onError = () => {
+      if (socket !== nextSocket) {
+        return;
+      }
+      if (phase === "CONNECTING") {
+        failConnecting();
+      }
+    };
+
+    const onClose = () => {
+      if (socket !== nextSocket) {
+        return;
+      }
+      if (phase === "CONNECTING") {
+        failConnecting();
+        return;
+      }
+      if (phase === "QUEUED" || phase === "CHATTING") {
+        endSession(leaveRequested ? "SELF_LEFT" : undefined);
+      }
+    };
+
+    socket = nextSocket;
+    detachSocket = () => {
+      nextSocket.removeEventListener("message", onMessage);
+      nextSocket.removeEventListener("error", onError);
+      nextSocket.removeEventListener("close", onClose);
+    };
+
+    nextSocket.addEventListener("message", onMessage);
+    nextSocket.addEventListener("error", onError);
+    nextSocket.addEventListener("close", onClose);
+  };
+
+  const ensureTurnstile = () => {
+    if (destroyed || phase !== "IDLE" || shell.isDevBypass()) {
+      return;
+    }
+    if (!turnstileContainer) {
+      return;
+    }
+    const sitekey = shell.getSiteKey();
+    if (sitekey.length === 0) {
+      return;
+    }
+    if (
+      turnstileApi &&
+      turnstileWidgetId !== null &&
+      turnstileWidgetId !== undefined
+    ) {
+      resetTurnstileWidget();
+      return;
+    }
+
+    const seq = ++turnstileMountSeq;
+    let loadPromise;
+    try {
+      loadPromise = Promise.resolve(resolveTurnstile());
+    } catch (error) {
+      loadPromise = Promise.reject(error);
+    }
+
+    loadPromise
+      .then((api) => {
+        if (
+          destroyed ||
+          seq !== turnstileMountSeq ||
+          phase !== "IDLE" ||
+          shell.isDevBypass()
+        ) {
+          return;
+        }
+        if (!api || typeof api.render !== "function") {
+          shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
+          return;
+        }
+        turnstileApi = api;
+        turnstileWidgetId = api.render(turnstileContainer, {
+          sitekey,
+          callback: (token) => {
+            if (destroyed || phase !== "IDLE") {
+              return;
+            }
+            connect(token);
+          },
+          "error-callback": () => {
+            if (destroyed || phase !== "IDLE") {
+              return;
+            }
+            shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
+          },
+          "expired-callback": () => {
+            if (destroyed) {
+              return;
+            }
+            resetTurnstileWidget();
+          },
+        });
+      })
+      .catch(() => {
+        if (destroyed || seq !== turnstileMountSeq || phase !== "IDLE") {
+          return;
+        }
+        shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
+      });
+  };
+
+  const sendCurrentInput = () => {
+    if (phase !== "CHATTING" || !socket || socket.readyState !== 1) {
+      return;
+    }
+    if (!messageInput) {
+      return;
+    }
+    const text = prepareOutgoingText(messageInput.value);
+    if (text === null) {
+      return;
+    }
+    shell.appendMessage("self", text);
+    messageInput.value = "";
+    shell.setSystemNotice("");
+    try {
+      socket.send(JSON.stringify({ type: "message", text }));
+    } catch {
+      endSession();
+    }
+  };
+
+  const handleDevEnterClick = () => {
+    if (shell.isDevBypass() && phase === "IDLE") {
+      connect("");
+    }
+  };
+
+  const handleLeaveClick = () => {
+    if ((phase !== "QUEUED" && phase !== "CHATTING") || leaveRequested) {
+      return;
+    }
+    leaveRequested = true;
+    if (socket?.readyState !== 1) {
+      endSession("SELF_LEFT");
+      return;
+    }
+    try {
+      socket.send(JSON.stringify({ type: "leave" }));
+    } catch {
+      endSession("SELF_LEFT");
+    }
+  };
+
+  const handleCompositionStart = () => {
+    isComposing = true;
+  };
+
+  const handleCompositionEnd = () => {
+    isComposing = false;
+  };
+
+  const handleInputKeydown = (event) => {
+    if (event?.key !== "Enter") {
+      return;
+    }
+    if (shouldSendOnKeydown(event, isComposing)) {
+      event.preventDefault();
+      sendCurrentInput();
+    }
+  };
+
+  const handleFormSubmit = (event) => {
+    event.preventDefault();
+    if (!isComposing) {
+      sendCurrentInput();
+    }
+  };
+
+  const handleReenter = (nextScreen) => {
+    if (destroyed) {
+      return;
+    }
+    cleanupSession();
+    shell.clearMessages();
+    shell.setSystemNotice("");
+    shell.setConnectionError("");
+    shell.setCountdown(DEFAULT_CHAT_DURATION_MS);
+    shell.setDevEnterDisabled(false);
+    if (messageInput) {
+      messageInput.value = "";
+    }
+    isComposing = false;
+    phase = nextScreen;
+    if (nextScreen === "IDLE") {
+      ensureTurnstile();
+    } else {
+      removeTurnstileWidget();
+    }
+  };
+
+  const blockByOtherTab = () => {
+    if (destroyed) {
+      return;
+    }
+    cleanupSession();
+    removeTurnstileWidget();
+    phase = "MULTI_TAB";
+    shell.setScreen("MULTI_TAB");
+  };
+
+  const destroy = () => {
+    if (destroyed) {
+      return;
+    }
+    destroyed = true;
+    cleanupSession();
+    removeTurnstileWidget();
+    devEnterButton?.removeEventListener("click", handleDevEnterClick);
+    queuedLeaveButton?.removeEventListener("click", handleLeaveClick);
+    chatLeaveButton?.removeEventListener("click", handleLeaveClick);
+    chatForm?.removeEventListener("submit", handleFormSubmit);
+    messageInput?.removeEventListener("keydown", handleInputKeydown);
+    messageInput?.removeEventListener(
+      "compositionstart",
+      handleCompositionStart,
+    );
+    messageInput?.removeEventListener("compositionend", handleCompositionEnd);
+  };
+
+  devEnterButton?.addEventListener("click", handleDevEnterClick);
+  queuedLeaveButton?.addEventListener("click", handleLeaveClick);
+  chatLeaveButton?.addEventListener("click", handleLeaveClick);
+  chatForm?.addEventListener("submit", handleFormSubmit);
+  messageInput?.addEventListener("keydown", handleInputKeydown);
+  messageInput?.addEventListener("compositionstart", handleCompositionStart);
+  messageInput?.addEventListener("compositionend", handleCompositionEnd);
+
+  if (phase === "IDLE") {
+    ensureTurnstile();
+  }
+
+  return {
+    getPhase: () => phase,
+    handleReenter,
+    blockByOtherTab,
+    destroy,
   };
 }
 
@@ -299,11 +1062,15 @@ export function initBrowserApp() {
   }
 
   let tabGuard = null;
+  let chatClient = null;
   const shell = createAppShell(root, {
     now: () => Date.now(),
     location: window.location,
     reload: () => window.location.reload(),
     isBlocked: () => tabGuard?.isBlocked() ?? false,
+    onReenter: (nextScreen) => {
+      chatClient?.handleReenter(nextScreen);
+    },
   });
 
   if (shell.getScreen() === "IDLE" && typeof BroadcastChannel === "function") {
@@ -312,21 +1079,37 @@ export function initBrowserApp() {
       tabId: createTabId(),
       openedAt: Date.now(),
       onBlocked: () => {
-        shell.setScreen("MULTI_TAB");
+        if (chatClient) {
+          chatClient.blockByOtherTab();
+        } else {
+          shell.setScreen("MULTI_TAB");
+        }
       },
     });
   }
 
+  chatClient = createChatClient({
+    root,
+    shell,
+    location: window.location,
+    now: () => Date.now(),
+    windowTarget: window,
+    documentTarget: document,
+  });
+
   const handlePageHide = () => {
     tabGuard?.close();
+    chatClient.destroy();
   };
   window.addEventListener("pagehide", handlePageHide, { once: true });
 
   return {
     shell,
+    chatClient,
     destroy: () => {
       window.removeEventListener("pagehide", handlePageHide);
       tabGuard?.close();
+      chatClient.destroy();
       shell.destroy();
     },
   };
