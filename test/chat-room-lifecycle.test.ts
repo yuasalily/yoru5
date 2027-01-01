@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_DURATION_MS,
   ChatRoom,
@@ -113,6 +113,8 @@ function createWsRequest(upgrade: string | null = "websocket"): Request {
   return new Request("https://yoru5.example/ws", { headers });
 }
 
+const activeSockets: FakeChatSocket[] = [];
+
 function createTestHarness(options?: {
   readonly maxConnections?: string;
   readonly socketOptions?: FakeChatSocketOptions;
@@ -126,6 +128,7 @@ function createTestHarness(options?: {
       nextOptions.shift() ?? options?.socketOptions,
     );
     sockets.push(socket);
+    activeSockets.push(socket);
     return {
       server: socket,
       response: new Response(null, { status: 200 }),
@@ -134,9 +137,12 @@ function createTestHarness(options?: {
 
   const room = new ChatRoom(
     undefined,
-    options?.maxConnections === undefined
-      ? {}
-      : { MAX_CONNECTIONS: options.maxConnections },
+    {
+      DEV_BYPASS_HOURS: "true",
+      ...(options?.maxConnections === undefined
+        ? {}
+        : { MAX_CONNECTIONS: options.maxConnections }),
+    },
     {
       createSocketPair,
       createId: () => {
@@ -161,6 +167,11 @@ function createTestHarness(options?: {
 }
 
 describe("ChatRoom lifecycle and matching", () => {
+  afterEach(() => {
+    while (activeSockets.length > 0) {
+      activeSockets.pop()?.emitClose();
+    }
+  });
   it("returns 426 with Upgrade header for non-WebSocket requests", async () => {
     const { room, createSocketPair } = createTestHarness();
 
@@ -210,7 +221,7 @@ describe("ChatRoom lifecycle and matching", () => {
     );
   });
 
-  it("keeps a single client queued and ignores message and ping", () => {
+  it("keeps a single client queued, ignores message, and replies pong to ping", () => {
     const { connect } = createTestHarness();
     const { socket: alice } = connect();
 
@@ -221,7 +232,7 @@ describe("ChatRoom lifecycle and matching", () => {
     alice?.emitMessage(JSON.stringify({ type: "message", text: "anyone?" }));
     alice?.emitMessage(JSON.stringify({ type: "ping" }));
 
-    expect(alice?.sentMessages).toEqual([{ type: "queued" }]);
+    expect(alice?.sentMessages).toEqual([{ type: "queued" }, { type: "pong" }]);
     expect(alice?.closeCalls).toBe(0);
   });
 
@@ -261,6 +272,7 @@ describe("ChatRoom lifecycle and matching", () => {
       { type: "queued" },
       { type: "matched", durationMs: CHAT_DURATION_MS },
       { type: "message", text: "hi alice" },
+      { type: "pong" },
     ]);
     expect(charlie?.sentMessages).toEqual([{ type: "queued" }]);
 
@@ -282,7 +294,7 @@ describe("ChatRoom lifecycle and matching", () => {
       { type: "matched", durationMs: CHAT_DURATION_MS },
       { type: "message", text: "hello dave" },
     ]);
-    expect(alice?.sentMessages).toHaveLength(3);
+    expect(alice?.sentMessages).toHaveLength(4);
     expect(bob?.sentMessages).toHaveLength(3);
   });
 
