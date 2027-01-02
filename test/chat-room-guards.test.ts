@@ -478,7 +478,7 @@ describe("ChatRoom timers and moderation guards", () => {
       }
     });
 
-    it("closes CHATTING sessions with CLOSED at 24:00 JST and stops all timers", () => {
+    it("closes CHATTING sessions with CLOSED at 24:00 JST before match timeout and stops all timers", () => {
       vi.setSystemTime(Date.parse("2026-01-01T23:54:00+09:00"));
       const { connectSocket } = createGuardHarness({});
 
@@ -489,7 +489,6 @@ describe("ChatRoom timers and moderation guards", () => {
       expect(alice.closeCalls).toBe(0);
       expect(bob.closeCalls).toBe(0);
 
-      // Simulate clock skew where a later pair matches with <5m left on the 24:00 close timer.
       vi.setSystemTime(Date.parse("2026-01-01T23:54:00+09:00"));
       const charlie = connectSocket();
       const dave = connectSocket();
