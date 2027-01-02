@@ -174,6 +174,16 @@ describe("serializeServerMessage", () => {
       expected: '{"type":"matched","durationMs":300000}',
     },
     {
+      label: "matched with topic",
+      message: {
+        type: "matched",
+        durationMs: 300_000,
+        topic: "今日いちばんおいしかったものは？",
+      },
+      expected:
+        '{"type":"matched","durationMs":300000,"topic":"今日いちばんおいしかったものは？"}',
+    },
+    {
       label: "message",
       message: { type: "message", text: "こんばんは" },
       expected: '{"type":"message","text":"こんばんは"}',

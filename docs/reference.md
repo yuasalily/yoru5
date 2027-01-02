@@ -15,6 +15,7 @@
 | `src/turnstile.ts` | Cloudflare Turnstile Siteverify API クライアント (`verifyTurnstileToken`) |
 | `src/protocol.ts` | クライアント・サーバー間の JSON メッセージ型定義、2048バイト上限チェック、パーサー |
 | `src/moderation.ts` | 制御文字・200文字制限、`NG_WORDS` 伏字化、`DETECT_PATTERNS` 検知、10秒5通の連投制限 |
+| `src/topics.ts` | マッチング時にペアへ配信するランダムなトークテーマ一覧と選択関数 (`pickRandomTopic`) |
 | `public/index.html` | 全6画面 (`CLOSED`, `IDLE`, `QUEUED`, `CHATTING`, `ENDED`, `MULTI_TAB`) の静的マークアップ |
 | `public/app.js` | クライアントロジック。時刻判定、多重タブ抑止、Turnstile、WebSocket、UI 制御 |
 | `public/style.css` | 画面スタイル定義 |

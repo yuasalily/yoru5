@@ -101,6 +101,8 @@ function createWsRequest(): Request {
   });
 }
 
+const TEST_TOPIC = "今日いちばんおいしかったものは？";
+
 function createGuardHarness(env?: {
   readonly MAX_CONNECTIONS?: string;
   readonly NG_WORDS?: string;
@@ -124,6 +126,7 @@ function createGuardHarness(env?: {
       idCounter += 1;
       return `session-${idCounter}`;
     },
+    pickTopic: () => TEST_TOPIC,
   });
 
   function connect(socketOptions?: FakeChatSocketOptions) {
@@ -347,12 +350,12 @@ describe("ChatRoom timers and moderation guards", () => {
       expect(alice.closeCalls).toBe(1);
       expect(alice.sentMessages).toEqual([
         { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       ]);
       expect(bob.closeCalls).toBe(1);
       expect(bob.sentMessages).toEqual([
         { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
         { type: "pong" },
         { type: "disconnected", reason: "PARTNER_LEFT" },
       ]);
@@ -518,11 +521,11 @@ describe("ChatRoom timers and moderation guards", () => {
 
       expect(alice.sentMessages).toEqual([
         { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       ]);
       expect(bob.sentMessages).toEqual([
         { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       ]);
       expect(alice.closeCalls).toBe(0);
       expect(bob.closeCalls).toBe(0);
@@ -560,12 +563,12 @@ describe("ChatRoom timers and moderation guards", () => {
       expect(bob.closeCalls).toBe(0);
       expect(alice.sentMessages).toEqual([
         { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
         { type: "error", code: "TOO_LONG" },
       ]);
       expect(bob.sentMessages).toEqual([
         { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
         { type: "message", text: exact200 },
         { type: "message", text: exact200Emoji },
         { type: "message", text: "after too long" },
@@ -587,11 +590,11 @@ describe("ChatRoom timers and moderation guards", () => {
 
       expect(alice.sentMessages).toEqual([
         { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       ]);
       expect(bob.sentMessages).toEqual([
         { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
         { type: "message", text: "hello ******* や**く" },
       ]);
       expect(alice.closeCalls).toBe(0);
@@ -603,7 +606,7 @@ describe("ChatRoom timers and moderation guards", () => {
       sendJson(bob, { type: "message", text: "still connected" });
       expect(alice.sentMessages).toEqual([
         { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
         { type: "message", text: "still connected" },
       ]);
     });
@@ -623,12 +626,12 @@ describe("ChatRoom timers and moderation guards", () => {
 
       expect(alice.sentMessages).toEqual([
         { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
         { type: "disconnected", reason: "VIOLATION" },
       ]);
       expect(bob.sentMessages).toEqual([
         { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
         { type: "disconnected", reason: "PARTNER_LEFT" },
       ]);
       expect(alice.closeCalls).toBe(1);
@@ -657,13 +660,13 @@ describe("ChatRoom timers and moderation guards", () => {
       expect(bob.closeCalls).toBe(0);
       expect(alice.sentMessages).toEqual([
         { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
         { type: "error", code: "RATE_LIMIT" },
         { type: "error", code: "RATE_LIMIT" },
       ]);
       expect(bob.sentMessages).toEqual([
         { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
         { type: "message", text: "msg-1" },
         { type: "message", text: "msg-2" },
         { type: "message", text: "msg-3" },
@@ -678,7 +681,7 @@ describe("ChatRoom timers and moderation guards", () => {
       });
       expect(bob.sentMessages).toEqual([
         { type: "queued" },
-        { type: "matched", durationMs: CHAT_DURATION_MS },
+        { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
         { type: "message", text: "msg-1" },
         { type: "message", text: "msg-2" },
         { type: "message", text: "msg-3" },
