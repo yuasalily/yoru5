@@ -13,6 +13,10 @@ export const MATCHED_DOCUMENT_TITLE = "● マッチしました - よるご";
 export const PING_INTERVAL_MS = 15_000;
 export const COUNTDOWN_TICK_MS = 250;
 export const ENDING_SOON_MS = 30_000;
+export const MAX_MESSAGE_LENGTH = 200;
+export const CHAR_COUNT_THRESHOLD = 180;
+export const RATE_LIMIT_WINDOW_MS = 10_000;
+export const RATE_LIMIT_THRESHOLD = 5;
 export const TURNSTILE_SCRIPT_URL =
   "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
@@ -196,11 +200,90 @@ export function shouldSendOnKeydown(event, isComposing = false) {
   );
 }
 
-export function prepareOutgoingText(rawText) {
-  if (typeof rawText !== "string" || rawText.trim().length === 0) {
-    return null;
+function hasControlCharacter(text) {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
   }
-  return rawText;
+  return false;
+}
+
+export function validateOutgoingMessage(rawText) {
+  if (
+    typeof rawText !== "string" ||
+    hasControlCharacter(rawText) ||
+    rawText.trim().length === 0
+  ) {
+    return { kind: "ignore" };
+  }
+  if (rawText.length > MAX_MESSAGE_LENGTH) {
+    return { kind: "error", code: "TOO_LONG" };
+  }
+  return { kind: "allow", text: rawText };
+}
+
+export function formatCharCountHint(textLength) {
+  if (
+    typeof textLength !== "number" ||
+    !Number.isFinite(textLength) ||
+    textLength < CHAR_COUNT_THRESHOLD
+  ) {
+    return "";
+  }
+  const remaining = MAX_MESSAGE_LENGTH - textLength;
+  if (remaining < 0) {
+    return `${Math.abs(remaining)} 文字超過しています`;
+  }
+  return `あと ${remaining} 文字`;
+}
+
+export function getRateLimitRetryDelayMs(timestamps, nowMs) {
+  if (typeof nowMs !== "number" || !Number.isFinite(nowMs)) {
+    return 0;
+  }
+  const windowStart = nowMs - RATE_LIMIT_WINDOW_MS;
+  const recentTimestamps = Array.isArray(timestamps)
+    ? timestamps.filter(
+        (timestamp) =>
+          typeof timestamp === "number" &&
+          Number.isFinite(timestamp) &&
+          timestamp > windowStart,
+      )
+    : [];
+
+  if (recentTimestamps.length + 1 < RATE_LIMIT_THRESHOLD) {
+    return 0;
+  }
+
+  const oldest = Math.min(...recentTimestamps);
+  return Math.max(1, oldest + RATE_LIMIT_WINDOW_MS - nowMs);
+}
+
+export function checkClientRateLimit(timestamps, nowMs) {
+  const windowStart = nowMs - RATE_LIMIT_WINDOW_MS;
+  const recentTimestamps = Array.isArray(timestamps)
+    ? timestamps.filter(
+        (timestamp) =>
+          typeof timestamp === "number" &&
+          Number.isFinite(timestamp) &&
+          timestamp > windowStart,
+      )
+    : [];
+
+  if (recentTimestamps.length + 1 >= RATE_LIMIT_THRESHOLD) {
+    return {
+      kind: "error",
+      code: "RATE_LIMIT",
+      timestamps: recentTimestamps,
+    };
+  }
+
+  return {
+    kind: "allow",
+    timestamps: [...recentTimestamps, nowMs],
+  };
 }
 
 export function createTabGuard({ channel, tabId, openedAt, onBlocked }) {
@@ -307,6 +390,7 @@ export function createAppShell(root, deps = {}) {
   const countdownBarEl = root.querySelector("#countdown-bar");
   const messageListEl = root.querySelector("#message-list");
   const systemNoticeEl = root.querySelector("#system-notice");
+  const charCountEl = root.querySelector("#char-count");
   const endedReasonEl = root.querySelector("#ended-reason");
   const reloadButton = root.querySelector("#reload-button");
   const reenterButton = root.querySelector("#reenter-button");
@@ -424,6 +508,26 @@ export function createAppShell(root, deps = {}) {
     }
   };
 
+  const setCharCount = (textLength) => {
+    if (!charCountEl) {
+      return;
+    }
+    const hint = formatCharCountHint(textLength);
+    if (hint.length > 0) {
+      charCountEl.textContent = hint;
+      charCountEl.hidden = false;
+      if (charCountEl.dataset) {
+        charCountEl.dataset.limit = String(textLength >= MAX_MESSAGE_LENGTH);
+      }
+    } else {
+      charCountEl.textContent = "";
+      charCountEl.hidden = true;
+      if (charCountEl.dataset) {
+        charCountEl.dataset.limit = "false";
+      }
+    }
+  };
+
   const setDevEnterDisabled = (disabled) => {
     if (!devEnterButton) {
       return;
@@ -467,6 +571,7 @@ export function createAppShell(root, deps = {}) {
     appendMessage,
     clearMessages,
     setSystemNotice,
+    setCharCount,
     setDevEnterDisabled,
     getSiteKey: () => (turnstileContainer?.dataset?.sitekey ?? "").trim(),
     isDevBypass: () => devBypass,
@@ -562,6 +667,8 @@ export function createChatClient(options) {
     loadTurnstile,
     setIntervalFn = (fn, ms) => globalThis.setInterval(fn, ms),
     clearIntervalFn = (id) => globalThis.clearInterval(id),
+    setTimeoutFn = (fn, ms) => globalThis.setTimeout(fn, ms),
+    clearTimeoutFn = (id) => globalThis.clearTimeout(id),
     windowTarget = typeof window !== "undefined" ? window : null,
     documentTarget = typeof document !== "undefined" ? document : null,
   } = options;
@@ -581,9 +688,11 @@ export function createChatClient(options) {
   let detachSocket = null;
   let pingTimerId = null;
   let countdownTimerId = null;
+  let rateLimitNoticeTimerId = null;
   let beforeUnloadAttached = false;
   let leaveRequested = false;
   let isComposing = false;
+  let sentTimestamps = [];
   let turnstileApi = null;
   let turnstileWidgetId = null;
   let turnstileMountSeq = 0;
@@ -616,6 +725,26 @@ export function createChatClient(options) {
     }
   };
 
+  const clearRateLimitNoticeTimer = () => {
+    if (rateLimitNoticeTimerId !== null) {
+      clearTimeoutFn(rateLimitNoticeTimerId);
+      rateLimitNoticeTimerId = null;
+    }
+  };
+
+  const scheduleRateLimitNoticeClear = (delayMs) => {
+    clearRateLimitNoticeTimer();
+    if (delayMs <= 0) {
+      return;
+    }
+    rateLimitNoticeTimerId = setTimeoutFn(() => {
+      rateLimitNoticeTimerId = null;
+      if (!destroyed && phase === "CHATTING") {
+        shell.setSystemNotice("");
+      }
+    }, delayMs);
+  };
+
   const ensurePingTimer = () => {
     if (pingTimerId !== null) {
       return;
@@ -637,6 +766,7 @@ export function createChatClient(options) {
   const cleanupSession = () => {
     clearPingTimer();
     clearCountdownTimer();
+    clearRateLimitNoticeTimer();
     if (beforeUnloadAttached) {
       windowTarget?.removeEventListener("beforeunload", handleBeforeUnload);
       beforeUnloadAttached = false;
@@ -645,6 +775,7 @@ export function createChatClient(options) {
       documentTarget.title = DEFAULT_DOCUMENT_TITLE;
     }
     leaveRequested = false;
+    sentTimestamps = [];
     if (socket) {
       const currentSocket = socket;
       socket = null;
@@ -703,6 +834,7 @@ export function createChatClient(options) {
     if (messageInput) {
       messageInput.value = "";
     }
+    shell.setCharCount?.(0);
     isComposing = false;
     shell.setEndedReason(reason);
     shell.setScreen("ENDED");
@@ -723,8 +855,11 @@ export function createChatClient(options) {
       return;
     }
     phase = "CHATTING";
+    sentTimestamps = [];
+    clearRateLimitNoticeTimer();
     shell.clearMessages();
     shell.setSystemNotice("");
+    shell.setCharCount?.(0);
     shell.setScreen("CHATTING");
     if (documentTarget) {
       documentTarget.title = MATCHED_DOCUMENT_TITLE;
@@ -774,6 +909,7 @@ export function createChatClient(options) {
         return;
       case "error":
         if (phase === "CHATTING") {
+          clearRateLimitNoticeTimer();
           const notice = formatErrorCode(message.code);
           if (notice) {
             shell.setSystemNotice(notice);
@@ -937,15 +1073,40 @@ export function createChatClient(options) {
     if (!messageInput) {
       return;
     }
-    const text = prepareOutgoingText(messageInput.value);
-    if (text === null) {
+    const validation = validateOutgoingMessage(messageInput.value);
+    if (validation.kind === "ignore") {
       return;
     }
-    shell.appendMessage("self", text);
+    if (validation.kind === "error") {
+      clearRateLimitNoticeTimer();
+      const notice = formatErrorCode(validation.code);
+      if (notice) {
+        shell.setSystemNotice(notice);
+      }
+      return;
+    }
+
+    const nowMs = now();
+    const rateLimit = checkClientRateLimit(sentTimestamps, nowMs);
+    sentTimestamps = rateLimit.timestamps;
+    if (rateLimit.kind === "error") {
+      const notice = formatErrorCode(rateLimit.code);
+      if (notice) {
+        shell.setSystemNotice(notice);
+        scheduleRateLimitNoticeClear(
+          getRateLimitRetryDelayMs(sentTimestamps, nowMs),
+        );
+      }
+      return;
+    }
+
+    clearRateLimitNoticeTimer();
+    shell.appendMessage("self", validation.text);
     messageInput.value = "";
+    shell.setCharCount?.(0);
     shell.setSystemNotice("");
     try {
-      socket.send(JSON.stringify({ type: "message", text }));
+      socket.send(JSON.stringify({ type: "message", text: validation.text }));
     } catch {
       endSession();
     }
@@ -971,6 +1132,13 @@ export function createChatClient(options) {
     } catch {
       endSession("SELF_LEFT");
     }
+  };
+
+  const handleInputChange = () => {
+    if (!messageInput) {
+      return;
+    }
+    shell.setCharCount?.(messageInput.value.length);
   };
 
   const handleCompositionStart = () => {
@@ -1011,6 +1179,7 @@ export function createChatClient(options) {
     if (messageInput) {
       messageInput.value = "";
     }
+    shell.setCharCount?.(0);
     isComposing = false;
     phase = nextScreen;
     if (nextScreen === "IDLE") {
@@ -1041,6 +1210,7 @@ export function createChatClient(options) {
     queuedLeaveButton?.removeEventListener("click", handleLeaveClick);
     chatLeaveButton?.removeEventListener("click", handleLeaveClick);
     chatForm?.removeEventListener("submit", handleFormSubmit);
+    messageInput?.removeEventListener("input", handleInputChange);
     messageInput?.removeEventListener("keydown", handleInputKeydown);
     messageInput?.removeEventListener(
       "compositionstart",
@@ -1053,6 +1223,7 @@ export function createChatClient(options) {
   queuedLeaveButton?.addEventListener("click", handleLeaveClick);
   chatLeaveButton?.addEventListener("click", handleLeaveClick);
   chatForm?.addEventListener("submit", handleFormSubmit);
+  messageInput?.addEventListener("input", handleInputChange);
   messageInput?.addEventListener("keydown", handleInputKeydown);
   messageInput?.addEventListener("compositionstart", handleCompositionStart);
   messageInput?.addEventListener("compositionend", handleCompositionEnd);

@@ -454,6 +454,20 @@ input:focus-visible {
   color: var(--text-faint);
 }
 
+.char-count {
+  color: var(--text-faint);
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  flex-shrink: 0;
+  transition: color 0.3s ease;
+}
+
+.char-count[data-limit="true"] {
+  color: var(--ending);
+}
+
 .ended-reason {
   color: var(--text);
   font-size: 0.96rem;
@@ -507,6 +521,7 @@ input:focus-visible {
   input,
   .chat-card,
   .chat-form,
+  .char-count,
   .countdown,
   .time-bar-fill {
     transition: none;
