@@ -70,7 +70,7 @@ Durable Object (src/chat-room.ts の ChatRoom)
 
 ## テスト設計
 
-`pnpm test` は Miniflare や Wrangler のランタイムを起動せず、Node.js 上の Vitest だけで全178テストを実行します。これを成立させているのが、各エントリポイントの依存性注入です。
+`pnpm test` は Miniflare や Wrangler のランタイムを起動せず、Node.js 上の Vitest だけで全181テストを実行します。これを成立させているのが、各エントリポイントの依存性注入です。
 
 - `handleWorkerRequest` は `WorkerEntryDeps` (`now`, `fetchFn`) を受け取り、時刻と Turnstile 検証を差し替えます。
 - `ChatRoom` コンストラクタは `ChatRoomDeps` (`createSocketPair`, `createId`, `now`) を受け取り、テスト側が `FakeChatSocket` と `vi.useFakeTimers()` でソケット切断や300秒・23:55・24:00タイマーを決定的に検証します。

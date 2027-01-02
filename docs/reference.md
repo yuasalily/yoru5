@@ -63,7 +63,7 @@
 
 ## テスト一覧
 
-`test/` 配下のテストファイル（9ファイル、178テスト。最新件数は `pnpm test` で確認できます）の対応関係は次のとおりです。
+`test/` 配下のテストファイル（9ファイル、181テスト。最新件数は `pnpm test` で確認できます）の対応関係は次のとおりです。
 
 | テストファイル | テスト数 | 主な検証対象 |
 | :--- | ---: | :--- |
@@ -72,10 +72,10 @@
 | `test/time.test.ts` | 12 | JST 23:00・23:55・24:00 境界と残りミリ秒計算 |
 | `test/protocol.test.ts` | 18 | クライアントメッセージのパース、2048バイト上限、シリアライズ |
 | `test/moderation.test.ts` | 13 | 制御文字、200文字制限、`NG_WORDS` 伏字化、`DETECT_PATTERNS`、連投制限 |
-| `test/worker-entry.test.ts` | 18 | `verifyTurnstileToken` と `handleWorkerRequest` の入り口ガードとルーティング |
+| `test/worker-entry.test.ts` | 19 | `verifyTurnstileToken` と `handleWorkerRequest` の入り口ガードとルーティング |
 | `test/chat-room-lifecycle.test.ts` | 16 | 待機列、1対1マッチング、メッセージ転送、退出・切断、`MAX_CONNECTIONS` |
 | `test/chat-room-guards.test.ts` | 17 | 5分タイマー、幽霊スイープ、23:55・24:00 閉店、モデレーションと連投切断 |
-| `test/frontend-helpers.test.ts` | 77 | `public/app.js` の全ヘルパー、多重タブ抑止、`createAppShell`、`createChatClient`、`public/index.html` 契約 |
+| `test/frontend-helpers.test.ts` | 79 | `public/app.js` の全ヘルパー、多重タブ抑止、`createAppShell`、`createChatClient`、`public/index.html` 契約 |
 
 ## 変更時のチェックリスト
 
