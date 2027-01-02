@@ -19,7 +19,12 @@
 | `public/index.html` | 全6画面 (`CLOSED`, `IDLE`, `QUEUED`, `CHATTING`, `ENDED`, `MULTI_TAB`) の静的マークアップ |
 | `public/app.js` | クライアントロジック。時刻判定、多重タブ抑止、Turnstile、WebSocket、UI 制御 |
 | `public/style.css` | 画面スタイル定義 |
+| `public/_headers` | Workers Static Assets のレスポンスセキュリティヘッダー定義 (`CSP`, `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`) |
+| `public/robots.txt` | クローラー向け `robots.txt` |
 | `wrangler.jsonc` | Cloudflare Workers、Static Assets (`./public`)、Durable Object (`CHAT_ROOM`) の設定 |
+| `.github/workflows/ci.yml` | push / PR 時の CI 検証 (`check`, `typecheck`, `test`, `wrangler.jsonc` 検査、`wrangler deploy --dry-run`) |
+| `.github/workflows/deploy.yml` | 手動実行 (`workflow_dispatch`) による本番デプロイ。23:00-24:00 JST ガード、`data-sitekey` 検査、品質ゲート後に `wrangler deploy` |
+| `docs/deploy.md` | 新規クローンから Cloudflare Workers (`workers.dev`) への本番デプロイ手順 |
 | `.dev.vars.example` | ローカル検証用 `.dev.vars` のテンプレート |
 | `biome.json` | Biome のフォーマッター（スペース2桁）と推奨リンター設定 |
 | `tsconfig.json` | TypeScript の strict 型チェック設定（対象は `src` と `test`） |
@@ -58,19 +63,19 @@
 
 ## テスト一覧
 
-`test/` 配下のテストファイル（9ファイル、160テスト。最新件数は `pnpm test` で確認できます）の対応関係は次のとおりです。
+`test/` 配下のテストファイル（9ファイル、178テスト。最新件数は `pnpm test` で確認できます）の対応関係は次のとおりです。
 
 | テストファイル | テスト数 | 主な検証対象 |
 | :--- | ---: | :--- |
 | `test/smoke.test.ts` | 2 | Worker の 404 応答と `ChatRoom` の非 WebSocket 426 応答 |
 | `test/env.test.ts` | 5 | `isBypassEnabled` と `getMaxConnections` の境界値 |
 | `test/time.test.ts` | 12 | JST 23:00・23:55・24:00 境界と残りミリ秒計算 |
-| `test/protocol.test.ts` | 17 | クライアントメッセージのパース、2048バイト上限、シリアライズ |
+| `test/protocol.test.ts` | 18 | クライアントメッセージのパース、2048バイト上限、シリアライズ |
 | `test/moderation.test.ts` | 13 | 制御文字、200文字制限、`NG_WORDS` 伏字化、`DETECT_PATTERNS`、連投制限 |
-| `test/worker-entry.test.ts` | 17 | `verifyTurnstileToken` と `handleWorkerRequest` の入り口ガードとルーティング |
-| `test/chat-room-lifecycle.test.ts` | 14 | 待機列、1対1マッチング、メッセージ転送、退出・切断、`MAX_CONNECTIONS` |
-| `test/chat-room-guards.test.ts` | 15 | 5分タイマー、幽霊スイープ、23:55・24:00 閉店、モデレーションと連投切断 |
-| `test/frontend-helpers.test.ts` | 65 | `public/app.js` の全ヘルパー、多重タブ抑止、`createAppShell`、`createChatClient`、`public/index.html` 契約 |
+| `test/worker-entry.test.ts` | 18 | `verifyTurnstileToken` と `handleWorkerRequest` の入り口ガードとルーティング |
+| `test/chat-room-lifecycle.test.ts` | 16 | 待機列、1対1マッチング、メッセージ転送、退出・切断、`MAX_CONNECTIONS` |
+| `test/chat-room-guards.test.ts` | 17 | 5分タイマー、幽霊スイープ、23:55・24:00 閉店、モデレーションと連投切断 |
+| `test/frontend-helpers.test.ts` | 77 | `public/app.js` の全ヘルパー、多重タブ抑止、`createAppShell`、`createChatClient`、`public/index.html` 契約 |
 
 ## 変更時のチェックリスト
 
