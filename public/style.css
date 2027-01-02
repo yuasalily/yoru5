@@ -141,6 +141,16 @@ body {
 
 .card:not([hidden]) {
   display: flex;
+  animation: screen-in 0.2s ease-out both;
+}
+
+@keyframes screen-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 .card h2 {
@@ -376,6 +386,18 @@ input:focus-visible {
   line-height: 1.65;
   overflow-wrap: anywhere;
   word-break: break-word;
+  animation: message-in 0.18s ease-out both;
+}
+
+@keyframes message-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .message-self {
@@ -474,6 +496,11 @@ input:focus-visible {
   [data-screen="QUEUED"] h2 {
     animation: none;
     opacity: 1;
+  }
+
+  .card:not([hidden]),
+  .message {
+    animation: none;
   }
 
   button,
