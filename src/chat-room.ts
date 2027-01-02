@@ -14,6 +14,7 @@ import {
   serializeServerMessage,
 } from "./protocol";
 import { msUntilClose, msUntilLastOrder } from "./time";
+import { pickRandomTopic } from "./topics";
 
 export const CHAT_DURATION_MS = 300_000;
 export const GHOST_TIMEOUT_MS = 30_000;
@@ -43,6 +44,7 @@ export interface ChatRoomDeps {
   readonly createSocketPair?: () => ChatSocketPair;
   readonly createId?: () => string;
   readonly now?: () => number;
+  readonly pickTopic?: () => string;
 }
 
 type ChatRoomEnv = Pick<
@@ -93,6 +95,7 @@ export class ChatRoom implements DurableObject {
   private readonly createSocketPair: () => ChatSocketPair;
   private readonly createId: () => string;
   private readonly now: () => number;
+  private readonly pickTopic: () => string;
   private readonly sessions = new Map<string, Session>();
   private readonly queue: string[] = [];
   private ghostSweepTimer: IntervalHandle | null = null;
@@ -110,6 +113,7 @@ export class ChatRoom implements DurableObject {
     this.createSocketPair = deps?.createSocketPair ?? createDefaultSocketPair;
     this.createId = deps?.createId ?? (() => crypto.randomUUID());
     this.now = deps?.now ?? (() => Date.now());
+    this.pickTopic = deps?.pickTopic ?? (() => pickRandomTopic());
   }
 
   fetch(request: Request): Response {
@@ -316,6 +320,7 @@ export class ChatRoom implements DurableObject {
       const matchedMessage: ServerMessage = {
         type: "matched",
         durationMs: CHAT_DURATION_MS,
+        topic: this.pickTopic(),
       };
       if (!this.sendToSocket(first.socket, matchedMessage)) {
         this.terminateSession(first.id, null);

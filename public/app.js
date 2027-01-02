@@ -163,12 +163,22 @@ export function parseServerMessage(raw) {
       return { type: "pong" };
     case "queued":
       return { type: "queued" };
-    case "matched":
-      return typeof parsed.durationMs === "number" &&
-        Number.isFinite(parsed.durationMs) &&
-        parsed.durationMs >= 0
-        ? { type: "matched", durationMs: parsed.durationMs }
-        : null;
+    case "matched": {
+      if (
+        typeof parsed.durationMs !== "number" ||
+        !Number.isFinite(parsed.durationMs) ||
+        parsed.durationMs < 0
+      ) {
+        return null;
+      }
+      if (parsed.topic !== undefined && typeof parsed.topic !== "string") {
+        return null;
+      }
+      const topic = parsed.topic?.trim();
+      return topic
+        ? { type: "matched", durationMs: parsed.durationMs, topic }
+        : { type: "matched", durationMs: parsed.durationMs };
+    }
     case "message":
       return typeof parsed.text === "string"
         ? { type: "message", text: parsed.text }
@@ -388,6 +398,8 @@ export function createAppShell(root, deps = {}) {
   const connectionErrorEl = root.querySelector("#connection-error");
   const countdownEl = root.querySelector("#countdown");
   const countdownBarEl = root.querySelector("#countdown-bar");
+  const chatTopicEl = root.querySelector("#chat-topic");
+  const chatTopicTextEl = root.querySelector("#chat-topic-text");
   const messageListEl = root.querySelector("#message-list");
   const systemNoticeEl = root.querySelector("#system-notice");
   const charCountEl = root.querySelector("#char-count");
@@ -508,6 +520,20 @@ export function createAppShell(root, deps = {}) {
     }
   };
 
+  const setTopic = (topic) => {
+    if (!chatTopicEl || !chatTopicTextEl) {
+      return;
+    }
+    const normalized = typeof topic === "string" ? topic.trim() : "";
+    if (normalized.length > 0) {
+      chatTopicTextEl.textContent = normalized;
+      chatTopicEl.hidden = false;
+    } else {
+      chatTopicTextEl.textContent = "";
+      chatTopicEl.hidden = true;
+    }
+  };
+
   const setCharCount = (textLength) => {
     if (!charCountEl) {
       return;
@@ -568,6 +594,7 @@ export function createAppShell(root, deps = {}) {
     setEndedReason,
     setConnectionError,
     setCountdown,
+    setTopic,
     appendMessage,
     clearMessages,
     setSystemNotice,
@@ -835,6 +862,7 @@ export function createChatClient(options) {
       messageInput.value = "";
     }
     shell.setCharCount?.(0);
+    shell.setTopic?.("");
     isComposing = false;
     shell.setEndedReason(reason);
     shell.setScreen("ENDED");
@@ -850,7 +878,7 @@ export function createChatClient(options) {
     ensureBeforeUnload();
   };
 
-  const enterChatting = (durationMs) => {
+  const enterChatting = (durationMs, topic) => {
     if (phase !== "CONNECTING" && phase !== "QUEUED") {
       return;
     }
@@ -860,6 +888,7 @@ export function createChatClient(options) {
     shell.clearMessages();
     shell.setSystemNotice("");
     shell.setCharCount?.(0);
+    shell.setTopic?.(topic ?? "");
     shell.setScreen("CHATTING");
     if (documentTarget) {
       documentTarget.title = MATCHED_DOCUMENT_TITLE;
@@ -900,7 +929,7 @@ export function createChatClient(options) {
         enterQueued();
         return;
       case "matched":
-        enterChatting(message.durationMs);
+        enterChatting(message.durationMs, message.topic);
         return;
       case "message":
         if (phase === "CHATTING") {
@@ -1180,6 +1209,7 @@ export function createChatClient(options) {
       messageInput.value = "";
     }
     shell.setCharCount?.(0);
+    shell.setTopic?.("");
     isComposing = false;
     phase = nextScreen;
     if (nextScreen === "IDLE") {

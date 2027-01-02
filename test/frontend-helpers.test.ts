@@ -288,6 +288,8 @@ function createFakeAppDom(sitekey = "") {
     ["#chat-leave-button", createFakeElement("chat-leave-button")],
     ["#countdown", createFakeElement("countdown")],
     ["#countdown-bar", createFakeElement("countdown-bar")],
+    ["#chat-topic", createFakeElement("chat-topic", { hidden: true })],
+    ["#chat-topic-text", createFakeElement("chat-topic-text")],
     ["#message-list", createFakeElement("message-list")],
     ["#system-notice", createFakeElement("system-notice", { hidden: true })],
     ["#char-count", createFakeElement("char-count", { hidden: true })],
@@ -1067,6 +1069,8 @@ describe("public/index.html static contract", () => {
     expect(html).toContain('<script type="module" src="/app.js"></script>');
     expect(html).toContain('id="turnstile-container"');
     expect(html).toContain('id="countdown-bar"');
+    expect(html).toContain('id="chat-topic"');
+    expect(html).toContain('id="chat-topic-text"');
     expect(html).toContain('id="char-count"');
     expect(html).toContain('data-sitekey=""');
 
@@ -1156,6 +1160,24 @@ describe("parseServerMessage", () => {
       ),
     ).toEqual({ type: "matched", durationMs: 300_000 });
     expect(
+      parseServerMessage(
+        JSON.stringify({
+          type: "matched",
+          durationMs: 300_000,
+          topic: "  今日いちばんおいしかったものは？ ",
+        }),
+      ),
+    ).toEqual({
+      type: "matched",
+      durationMs: 300_000,
+      topic: "今日いちばんおいしかったものは？",
+    });
+    expect(
+      parseServerMessage(
+        JSON.stringify({ type: "matched", durationMs: 300_000, topic: "   " }),
+      ),
+    ).toEqual({ type: "matched", durationMs: 300_000 });
+    expect(
       parseServerMessage(JSON.stringify({ type: "matched", durationMs: 0 })),
     ).toEqual({ type: "matched", durationMs: 0 });
     expect(
@@ -1184,6 +1206,7 @@ describe("parseServerMessage", () => {
       JSON.stringify({ type: "unknown" }),
       JSON.stringify({ type: "matched", durationMs: -1 }),
       JSON.stringify({ type: "matched", durationMs: "300000" }),
+      JSON.stringify({ type: "matched", durationMs: 300_000, topic: 123 }),
       JSON.stringify({ type: "message", text: 42 }),
       JSON.stringify({ type: "error", code: "OTHER" }),
       JSON.stringify({ type: "error", code: "toString" }),
@@ -1935,16 +1958,33 @@ describe("createChatClient", () => {
 
     dom.elements.get("#dev-enter-button")?.click();
     sockets[0]?.emitMessage({ type: "queued" });
-    sockets[0]?.emitMessage({ type: "matched", durationMs: 300_000 });
+    sockets[0]?.emitMessage({
+      type: "matched",
+      durationMs: 300_000,
+      topic: "夜になると食べたくなるものは？",
+    });
 
     const input = dom.elements.get("#message-input");
     const form = dom.elements.get("#chat-form");
     const notice = dom.elements.get("#system-notice");
     const charCount = dom.elements.get("#char-count");
+    const chatTopic = dom.elements.get("#chat-topic");
+    const chatTopicText = dom.elements.get("#chat-topic-text");
     const list = dom.elements.get("#message-list");
-    if (!input || !form || !notice || !charCount || !list) {
+    if (
+      !input ||
+      !form ||
+      !notice ||
+      !charCount ||
+      !chatTopic ||
+      !chatTopicText ||
+      !list
+    ) {
       throw new Error("Missing chat elements");
     }
+
+    expect(chatTopic.hidden).toBe(false);
+    expect(chatTopicText.textContent).toBe("夜になると食べたくなるものは？");
 
     input.value = "あ".repeat(179);
     input.dispatch("input");
@@ -2021,10 +2061,13 @@ describe("createChatClient", () => {
 
     sockets[0]?.emitMessage({ type: "disconnected", reason: "PARTNER_LEFT" });
     expect(timeouts.size).toBe(0);
+    expect(chatTopic.hidden).toBe(true);
+    expect(chatTopicText.textContent).toBe("");
     dom.elements.get("#reenter-button")?.click();
     dom.elements.get("#dev-enter-button")?.click();
     sockets[1]?.emitMessage({ type: "queued" });
     sockets[1]?.emitMessage({ type: "matched", durationMs: 300_000 });
+    expect(chatTopic.hidden).toBe(true);
 
     submitText("fresh-session-msg");
     expect(sockets[1]?.sent).toEqual([

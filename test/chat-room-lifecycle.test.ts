@@ -7,6 +7,7 @@ import {
 } from "../src/chat-room";
 import { DEFAULT_MAX_CONNECTIONS } from "../src/env";
 import { MAX_CLIENT_PAYLOAD_BYTES } from "../src/protocol";
+import { pickRandomTopic, TALK_TOPICS } from "../src/topics";
 
 interface FakeChatSocketOptions {
   readonly initialReadyState?: number;
@@ -115,9 +116,12 @@ function createWsRequest(upgrade: string | null = "websocket"): Request {
 
 const activeSockets: FakeChatSocket[] = [];
 
+const TEST_TOPIC = "今日いちばんおいしかったものは？";
+
 function createTestHarness(options?: {
   readonly maxConnections?: string;
   readonly socketOptions?: FakeChatSocketOptions;
+  readonly pickTopic?: () => string;
 }) {
   const sockets: FakeChatSocket[] = [];
   const nextOptions: FakeChatSocketOptions[] = [];
@@ -149,6 +153,7 @@ function createTestHarness(options?: {
         idCounter += 1;
         return `session-${idCounter}`;
       },
+      pickTopic: options?.pickTopic ?? (() => TEST_TOPIC),
     },
   );
 
@@ -251,11 +256,11 @@ describe("ChatRoom lifecycle and matching", () => {
 
     expect(alice?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
     ]);
     expect(bob?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
     ]);
     expect(charlie?.sentMessages).toEqual([{ type: "queued" }]);
 
@@ -265,12 +270,12 @@ describe("ChatRoom lifecycle and matching", () => {
 
     expect(bob?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       { type: "message", text: "hello bob" },
     ]);
     expect(alice?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       { type: "message", text: "hi alice" },
       { type: "pong" },
     ]);
@@ -279,11 +284,11 @@ describe("ChatRoom lifecycle and matching", () => {
     const { socket: dave } = connect();
     expect(charlie?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
     ]);
     expect(dave?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
     ]);
 
     charlie?.emitMessage(
@@ -291,7 +296,7 @@ describe("ChatRoom lifecycle and matching", () => {
     );
     expect(dave?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       { type: "message", text: "hello dave" },
     ]);
     expect(alice?.sentMessages).toHaveLength(4);
@@ -325,7 +330,7 @@ describe("ChatRoom lifecycle and matching", () => {
     expect(bob?.closeCalls).toBe(0);
     expect(bob?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
     ]);
 
     alice?.emitMessage(
@@ -333,7 +338,7 @@ describe("ChatRoom lifecycle and matching", () => {
     );
     expect(bob?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       { type: "message", text: "still alive" },
     ]);
   });
@@ -358,17 +363,17 @@ describe("ChatRoom lifecycle and matching", () => {
     expect(charlieResponse.status).toBe(200);
     expect(bob?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
     ]);
     expect(charlie?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
     ]);
 
     bob?.emitMessage(JSON.stringify({ type: "message", text: "hi charlie" }));
     expect(charlie?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       { type: "message", text: "hi charlie" },
     ]);
   });
@@ -392,11 +397,11 @@ describe("ChatRoom lifecycle and matching", () => {
     expect(charlieResponse.status).toBe(200);
     expect(alice?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
     ]);
     expect(charlie?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
     ]);
   });
 
@@ -445,12 +450,12 @@ describe("ChatRoom lifecycle and matching", () => {
 
     expect(alice?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       { type: "disconnected", reason: "SELF_LEFT" },
     ]);
     expect(bob?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       { type: "disconnected", reason: "PARTNER_LEFT" },
     ]);
     expect(alice?.closeCalls).toBe(1);
@@ -462,7 +467,7 @@ describe("ChatRoom lifecycle and matching", () => {
     expect(fourth.response.status).toBe(200);
     expect(third.socket?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
     ]);
   });
 
@@ -477,14 +482,14 @@ describe("ChatRoom lifecycle and matching", () => {
     const { socket: bob } = connect();
     expect(alice?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
     ]);
 
     alice?.emitClose();
 
     expect(bob?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       { type: "disconnected", reason: "PARTNER_LEFT" },
     ]);
     expect(bob?.closeCalls).toBe(1);
@@ -508,7 +513,7 @@ describe("ChatRoom lifecycle and matching", () => {
 
     expect(bob?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       { type: "disconnected", reason: "PARTNER_LEFT" },
     ]);
     expect(alice?.closeCalls).toBe(1);
@@ -530,7 +535,7 @@ describe("ChatRoom lifecycle and matching", () => {
 
     expect(alice?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       { type: "disconnected", reason: "PARTNER_LEFT" },
     ]);
     expect(alice?.closeCalls).toBe(1);
@@ -566,7 +571,7 @@ describe("ChatRoom lifecycle and matching", () => {
 
     expect(charlie?.sentMessages).toEqual([
       { type: "queued" },
-      { type: "matched", durationMs: CHAT_DURATION_MS },
+      { type: "matched", durationMs: CHAT_DURATION_MS, topic: TEST_TOPIC },
       { type: "disconnected", reason: "PARTNER_LEFT" },
     ]);
     expect(dave?.sentMessages).toEqual([{ type: "queued" }]);
@@ -575,5 +580,80 @@ describe("ChatRoom lifecycle and matching", () => {
 
     expect(secondFails.connect().response.status).toBe(200);
     expect(secondFails.connect().response.status).toBe(200);
+  });
+
+  it("delivers the same random topic to both partners in a pair and picks independently per pair", () => {
+    const pickedTopics = ["お題A", "お題B"];
+    let index = 0;
+    const harness = createTestHarness({
+      pickTopic: () => pickedTopics[index++] ?? "fallback",
+    });
+
+    const { socket: alice } = harness.connect();
+    const { socket: bob } = harness.connect();
+    const { socket: charlie } = harness.connect();
+    const { socket: dave } = harness.connect();
+
+    expect(alice?.sentMessages[1]).toEqual({
+      type: "matched",
+      durationMs: CHAT_DURATION_MS,
+      topic: "お題A",
+    });
+    expect(bob?.sentMessages[1]).toEqual({
+      type: "matched",
+      durationMs: CHAT_DURATION_MS,
+      topic: "お題A",
+    });
+    expect(charlie?.sentMessages[1]).toEqual({
+      type: "matched",
+      durationMs: CHAT_DURATION_MS,
+      topic: "お題B",
+    });
+    expect(dave?.sentMessages[1]).toEqual({
+      type: "matched",
+      durationMs: CHAT_DURATION_MS,
+      topic: "お題B",
+    });
+  });
+
+  it("defaults to picking a topic from TALK_TOPICS and clamps boundary random values", () => {
+    const sockets: FakeChatSocket[] = [];
+    const room = new ChatRoom(
+      undefined,
+      { DEV_BYPASS_HOURS: "true" },
+      {
+        createSocketPair: (): ChatSocketPair => {
+          const socket = new FakeChatSocket();
+          sockets.push(socket);
+          activeSockets.push(socket);
+          return {
+            server: socket,
+            response: new Response(null, { status: 200 }),
+          };
+        },
+      },
+    );
+
+    room.fetch(createWsRequest());
+    room.fetch(createWsRequest());
+
+    const firstMatched = sockets[0]?.sentMessages[1] as {
+      type: string;
+      durationMs: number;
+      topic?: string;
+    };
+    const secondMatched = sockets[1]?.sentMessages[1] as {
+      type: string;
+      durationMs: number;
+      topic?: string;
+    };
+
+    expect(firstMatched.topic).toBeDefined();
+    expect(TALK_TOPICS).toContain(firstMatched.topic);
+    expect(secondMatched.topic).toBe(firstMatched.topic);
+
+    expect(pickRandomTopic(() => -1)).toBe(TALK_TOPICS[0]);
+    expect(pickRandomTopic(() => 0)).toBe(TALK_TOPICS[0]);
+    expect(pickRandomTopic(() => 1)).toBe(TALK_TOPICS[TALK_TOPICS.length - 1]);
   });
 });

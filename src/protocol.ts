@@ -13,7 +13,11 @@ export type ClientMessage =
 export type ServerMessage =
   | { readonly type: "pong" }
   | { readonly type: "queued" }
-  | { readonly type: "matched"; readonly durationMs: number }
+  | {
+      readonly type: "matched";
+      readonly durationMs: number;
+      readonly topic?: string;
+    }
   | { readonly type: "message"; readonly text: string }
   | { readonly type: "error"; readonly code: ErrorCode }
   | { readonly type: "disconnected"; readonly reason: DisconnectReason };
