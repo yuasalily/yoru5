@@ -1047,6 +1047,9 @@ describe("public/index.html static contract", () => {
     expect(html).not.toMatch(/<link[^>]+href="https?:\/\//i);
 
     expect(html).toContain(`<title>${DEFAULT_DOCUMENT_TITLE}</title>`);
+    expect(html).toContain(
+      '<link rel="icon" type="image/svg+xml" href="/favicon.svg">',
+    );
     expect(html).toContain('href="/style.css"');
     expect(html).toContain('<script type="module" src="/app.js"></script>');
     expect(html).toContain('id="turnstile-container"');
