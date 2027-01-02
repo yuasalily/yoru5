@@ -8,8 +8,8 @@ const DEFAULT_CHAT_DURATION_MS = 5 * MS_PER_MINUTE;
 
 const DEFAULT_DISCONNECT_MESSAGE = "チャットが終了しました。";
 
-export const DEFAULT_DOCUMENT_TITLE = "yoru5";
-export const MATCHED_DOCUMENT_TITLE = "● マッチしました - yoru5";
+export const DEFAULT_DOCUMENT_TITLE = "よるご";
+export const MATCHED_DOCUMENT_TITLE = "● マッチしました - よるご";
 export const PING_INTERVAL_MS = 15_000;
 export const COUNTDOWN_TICK_MS = 250;
 export const TURNSTILE_SCRIPT_URL =
