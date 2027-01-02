@@ -12,6 +12,8 @@
   --accent-text: #10141e;
   --accent-soft: #c7bfa9;
   --ending: #e4a987;
+  --ending-border: rgba(228, 169, 135, 0.24);
+  --ending-border-subtle: rgba(228, 169, 135, 0.16);
   --danger-bg: rgba(94, 34, 48, 0.35);
   --danger-border: rgba(224, 128, 148, 0.36);
   --danger-text: #f3b8c5;
@@ -195,16 +197,7 @@ body {
   display: flex;
 }
 
-.queue-heading {
-  display: flex;
-  align-items: center;
-}
-
-.pulse-dot {
-  display: none;
-}
-
-[data-screen="QUEUED"] .queue-heading h2 {
+[data-screen="QUEUED"] h2 {
   animation: gentle-breathe 3.6s ease-in-out infinite;
 }
 
@@ -296,6 +289,12 @@ input:focus-visible {
   overflow: hidden;
   padding: 16px 6px;
   gap: 12px;
+  transition: border-color 0.8s ease;
+}
+
+.chat-card[data-ending="true"] {
+  border-top-color: var(--ending-border);
+  border-bottom-color: var(--ending-border);
 }
 
 .chat-header {
@@ -362,13 +361,13 @@ input:focus-visible {
   scrollbar-color: rgba(232, 230, 225, 0.2) transparent;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   padding: 12px 4px 12px 2px;
 }
 
 .message {
   flex-shrink: 0;
-  max-width: 82%;
+  max-width: 76%;
   padding: 2px 0;
   background: transparent;
   border: none;
@@ -383,15 +382,12 @@ input:focus-visible {
   align-self: flex-end;
   text-align: right;
   color: var(--accent);
-  border-right: 2px solid var(--accent-soft);
-  padding-right: 12px;
 }
 
 .message-partner {
   align-self: flex-start;
+  text-align: left;
   color: var(--text);
-  border-left: 2px solid var(--border-strong);
-  padding-left: 12px;
 }
 
 .chat-form {
@@ -400,6 +396,11 @@ input:focus-visible {
   padding-top: 10px;
   border-top: 1px solid var(--border);
   flex-shrink: 0;
+  transition: border-color 0.8s ease;
+}
+
+.chat-card[data-ending="true"] .chat-form {
+  border-top-color: var(--ending-border-subtle);
 }
 
 .chat-form input {
@@ -412,11 +413,19 @@ input:focus-visible {
   border-radius: 0;
   background: transparent;
   color: var(--text-strong);
-  transition: border-color 0.15s ease;
+  transition: border-color 0.4s ease;
 }
 
 .chat-form input:focus {
   border-bottom-color: var(--focus);
+}
+
+.chat-card[data-ending="true"] .chat-form input {
+  border-bottom-color: var(--ending-border);
+}
+
+.chat-card[data-ending="true"] .chat-form input:focus {
+  border-bottom-color: var(--ending);
 }
 
 .chat-form input::placeholder {
@@ -462,13 +471,15 @@ input:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-screen="QUEUED"] .queue-heading h2 {
+  [data-screen="QUEUED"] h2 {
     animation: none;
     opacity: 1;
   }
 
   button,
   input,
+  .chat-card,
+  .chat-form,
   .countdown,
   .time-bar-fill {
     transition: none;
