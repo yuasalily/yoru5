@@ -1,8 +1,8 @@
 # AGENTS.md
 
 ## Source of Truth
-- 機能・仕様・プロトコルはすべて `SPEC.md` に従う。
-- `SPEC.md` に記載のない機能や設定を独断で追加しない。
+- 機能・仕様・プロトコルはすべて `docs/spec.md` に従う。
+- `docs/spec.md` に記載のない機能や設定を独断で追加しない。
 
 ## Tech Stack & Tooling
 - Runtime: Cloudflare Workers (TypeScript) + 単一 Durable Object (`ChatRoom`)
