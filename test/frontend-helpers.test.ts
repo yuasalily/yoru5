@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   buildWebSocketUrl,
+  CHAR_COUNT_THRESHOLD,
   CONNECTION_ERROR_MESSAGE,
   COUNTDOWN_TICK_MS,
+  checkClientRateLimit,
   createAppShell,
   createChatClient,
   createTabGuard,
@@ -10,21 +12,31 @@ import {
   DISCONNECT_REASON_MESSAGES,
   ENDING_SOON_MS,
   ERROR_CODE_MESSAGES,
+  formatCharCountHint,
   formatDisconnectReason,
   formatErrorCode,
   formatRemainingTime,
+  getRateLimitRetryDelayMs,
   isDevBypassEnabled,
   isEntryOpen,
   MATCHED_DOCUMENT_TITLE,
+  MAX_MESSAGE_LENGTH,
   PING_INTERVAL_MS,
   parseServerMessage,
-  prepareOutgoingText,
+  RATE_LIMIT_THRESHOLD,
+  RATE_LIMIT_WINDOW_MS,
   resolveInitialScreen,
   SCREEN_STATES,
   shouldSendOnKeydown,
   TAB_GUARD_CHANNEL_NAME,
   TURNSTILE_SCRIPT_URL,
+  validateOutgoingMessage,
 } from "../public/app.js";
+import {
+  MAX_MESSAGE_LENGTH as SERVER_MAX_MESSAGE_LENGTH,
+  RATE_LIMIT_THRESHOLD as SERVER_RATE_LIMIT_THRESHOLD,
+  RATE_LIMIT_WINDOW_MS as SERVER_RATE_LIMIT_WINDOW_MS,
+} from "../src/moderation";
 import type { DisconnectReason, ErrorCode } from "../src/protocol";
 import { isEntryOpen as isServerEntryOpen } from "../src/time";
 
@@ -278,6 +290,7 @@ function createFakeAppDom(sitekey = "") {
     ["#countdown-bar", createFakeElement("countdown-bar")],
     ["#message-list", createFakeElement("message-list")],
     ["#system-notice", createFakeElement("system-notice", { hidden: true })],
+    ["#char-count", createFakeElement("char-count", { hidden: true })],
     ["#chat-form", createFakeElement("chat-form")],
     ["#message-input", createFakeElement("message-input")],
     ["#ended-reason", createFakeElement("ended-reason")],
@@ -1054,6 +1067,7 @@ describe("public/index.html static contract", () => {
     expect(html).toContain('<script type="module" src="/app.js"></script>');
     expect(html).toContain('id="turnstile-container"');
     expect(html).toContain('id="countdown-bar"');
+    expect(html).toContain('id="char-count"');
     expect(html).toContain('data-sitekey=""');
 
     for (const screen of SCREEN_STATES) {
@@ -1227,13 +1241,84 @@ describe("shouldSendOnKeydown", () => {
   });
 });
 
-describe("prepareOutgoingText", () => {
-  it("rejects empty or whitespace-only inputs and preserves non-empty text", () => {
-    expect(prepareOutgoingText("")).toBeNull();
-    expect(prepareOutgoingText("   \t\n ")).toBeNull();
-    expect(prepareOutgoingText(null)).toBeNull();
-    expect(prepareOutgoingText(" hello ")).toBe(" hello ");
-    expect(prepareOutgoingText("<b>xss</b>")).toBe("<b>xss</b>");
+describe("validateOutgoingMessage and checkClientRateLimit", () => {
+  it("matches server moderation limits", () => {
+    expect(MAX_MESSAGE_LENGTH).toBe(SERVER_MAX_MESSAGE_LENGTH);
+    expect(RATE_LIMIT_WINDOW_MS).toBe(SERVER_RATE_LIMIT_WINDOW_MS);
+    expect(RATE_LIMIT_THRESHOLD).toBe(SERVER_RATE_LIMIT_THRESHOLD);
+  });
+
+  it("ignores empty, whitespace-only, non-string, and control-character inputs", () => {
+    expect(validateOutgoingMessage("")).toEqual({ kind: "ignore" });
+    expect(validateOutgoingMessage("   \t\n ")).toEqual({ kind: "ignore" });
+    expect(validateOutgoingMessage(null)).toEqual({ kind: "ignore" });
+    expect(validateOutgoingMessage("hello\nworld")).toEqual({
+      kind: "ignore",
+    });
+    expect(validateOutgoingMessage("hello\x00world")).toEqual({
+      kind: "ignore",
+    });
+    expect(validateOutgoingMessage("hello\x7f")).toEqual({ kind: "ignore" });
+  });
+
+  it("enforces the 200 UTF-16 code-unit length boundary and preserves valid text", () => {
+    const exact = "あ".repeat(200);
+    const over = "あ".repeat(201);
+    expect(validateOutgoingMessage(" hello ")).toEqual({
+      kind: "allow",
+      text: " hello ",
+    });
+    expect(validateOutgoingMessage("<b>xss</b>")).toEqual({
+      kind: "allow",
+      text: "<b>xss</b>",
+    });
+    expect(validateOutgoingMessage(exact)).toEqual({
+      kind: "allow",
+      text: exact,
+    });
+    expect(validateOutgoingMessage(over)).toEqual({
+      kind: "error",
+      code: "TOO_LONG",
+    });
+  });
+
+  it("blocks the 5th message inside a 10-second sliding window and allows once expired", () => {
+    const r1 = checkClientRateLimit([], 1000);
+    expect(r1).toEqual({ kind: "allow", timestamps: [1000] });
+
+    const r2 = checkClientRateLimit(r1.timestamps, 2000);
+    const r3 = checkClientRateLimit(r2.timestamps, 3000);
+    const r4 = checkClientRateLimit(r3.timestamps, 4000);
+    expect(r4).toEqual({
+      kind: "allow",
+      timestamps: [1000, 2000, 3000, 4000],
+    });
+
+    const r5 = checkClientRateLimit(r4.timestamps, 5000);
+    expect(r5).toEqual({
+      kind: "error",
+      code: "RATE_LIMIT",
+      timestamps: [1000, 2000, 3000, 4000],
+    });
+
+    const r5AfterExpiry = checkClientRateLimit(r5.timestamps, 11_000);
+    expect(r5AfterExpiry).toEqual({
+      kind: "allow",
+      timestamps: [2000, 3000, 4000, 11_000],
+    });
+  });
+
+  it("formats remaining character hints only at or above CHAR_COUNT_THRESHOLD and calculates retry delay", () => {
+    expect(CHAR_COUNT_THRESHOLD).toBe(180);
+    expect(formatCharCountHint(0)).toBe("");
+    expect(formatCharCountHint(179)).toBe("");
+    expect(formatCharCountHint(180)).toBe("あと 20 文字");
+    expect(formatCharCountHint(200)).toBe("あと 0 文字");
+    expect(formatCharCountHint(203)).toBe("3 文字超過しています");
+
+    expect(getRateLimitRetryDelayMs([1000, 2000, 3000], 4000)).toBe(0);
+    expect(getRateLimitRetryDelayMs([1000, 2000, 3000, 4000], 5000)).toBe(6000);
+    expect(getRateLimitRetryDelayMs([1000, 2000, 3000, 4000], 11_000)).toBe(0);
   });
 });
 
@@ -1798,6 +1883,153 @@ describe("createChatClient", () => {
 
     expect(turnstile.render).not.toHaveBeenCalled();
     expect(client.getPhase()).toBe("MULTI_TAB");
+
+    client.destroy();
+    shell.destroy();
+  });
+
+  it("blocks over-length, control-char, and rate-limited sends before WebSocket delivery and resets on reenter", () => {
+    const dom = createFakeAppDom("0x4AAAAAA");
+    let nowMs = jst("2026-06-15T23:10:00.000");
+    const scheduler = new FakeIntervalScheduler();
+    const timeouts = new Map<number, { fn: () => void; ms: number }>();
+    let nextTimeoutId = 1;
+    const setTimeoutFn = (fn: () => void, ms: number) => {
+      const id = nextTimeoutId++;
+      timeouts.set(id, { fn, ms });
+      return id;
+    };
+    const clearTimeoutFn = (id: number) => {
+      timeouts.delete(id);
+    };
+    const sockets: FakeWebSocket[] = [];
+    const location = {
+      protocol: "http:",
+      host: "localhost:8787",
+      hostname: "localhost",
+      search: "?dev_bypass=1",
+    };
+
+    let client: ReturnType<typeof createChatClient> | null = null;
+    const shell = createAppShell(dom.root, {
+      now: () => nowMs,
+      location,
+      reload: vi.fn(),
+      onReenter: (nextScreen: string) => client?.handleReenter(nextScreen),
+    });
+    client = createChatClient({
+      root: dom.root,
+      shell,
+      location,
+      now: () => nowMs,
+      createWebSocket: (url: string) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      setIntervalFn: scheduler.setInterval,
+      clearIntervalFn: scheduler.clearInterval,
+      setTimeoutFn,
+      clearTimeoutFn,
+    });
+
+    dom.elements.get("#dev-enter-button")?.click();
+    sockets[0]?.emitMessage({ type: "queued" });
+    sockets[0]?.emitMessage({ type: "matched", durationMs: 300_000 });
+
+    const input = dom.elements.get("#message-input");
+    const form = dom.elements.get("#chat-form");
+    const notice = dom.elements.get("#system-notice");
+    const charCount = dom.elements.get("#char-count");
+    const list = dom.elements.get("#message-list");
+    if (!input || !form || !notice || !charCount || !list) {
+      throw new Error("Missing chat elements");
+    }
+
+    input.value = "あ".repeat(179);
+    input.dispatch("input");
+    expect(charCount.hidden).toBe(true);
+
+    input.value = "あ".repeat(180);
+    input.dispatch("input");
+    expect(charCount.hidden).toBe(false);
+    expect(charCount.textContent).toBe("あと 20 文字");
+    expect(charCount.dataset.limit).toBe("false");
+
+    input.value = "あ".repeat(200);
+    input.dispatch("input");
+    expect(charCount.hidden).toBe(false);
+    expect(charCount.textContent).toBe("あと 0 文字");
+    expect(charCount.dataset.limit).toBe("true");
+
+    const submitText = (text: string) => {
+      input.value = text;
+      input.dispatch("input");
+      form.dispatch("submit", { preventDefault: () => {} });
+    };
+
+    const tooLong = "x".repeat(201);
+    submitText(tooLong);
+    expect(sockets[0]?.sent).toEqual([]);
+    expect(list.children).toHaveLength(0);
+    expect(input.value).toBe(tooLong);
+    expect(notice.hidden).toBe(false);
+    expect(notice.textContent).toBe(ERROR_CODE_MESSAGES.TOO_LONG);
+    expect(charCount.textContent).toBe("1 文字超過しています");
+
+    submitText("line1\nline2");
+    expect(sockets[0]?.sent).toEqual([]);
+    expect(list.children).toHaveLength(0);
+
+    submitText("msg-1");
+    expect(charCount.hidden).toBe(true);
+    nowMs += 1000;
+    submitText("msg-2");
+    nowMs += 1000;
+    submitText("msg-3");
+    nowMs += 1000;
+    submitText("msg-4");
+    expect(sockets[0]?.sent).toHaveLength(4);
+    expect(list.children).toHaveLength(4);
+    expect(notice.hidden).toBe(true);
+
+    nowMs += 1000;
+    submitText("msg-5-blocked");
+    expect(sockets[0]?.sent).toHaveLength(4);
+    expect(list.children).toHaveLength(4);
+    expect(input.value).toBe("msg-5-blocked");
+    expect(notice.hidden).toBe(false);
+    expect(notice.textContent).toBe(ERROR_CODE_MESSAGES.RATE_LIMIT);
+    expect(timeouts.size).toBe(1);
+    const scheduled = Array.from(timeouts.values())[0];
+    expect(scheduled?.ms).toBe(6000);
+
+    nowMs += 6000;
+    scheduled?.fn();
+    timeouts.clear();
+    expect(notice.hidden).toBe(true);
+
+    form.dispatch("submit", { preventDefault: () => {} });
+    expect(sockets[0]?.sent).toHaveLength(5);
+    expect(sockets[0]?.sent[4]).toBe(
+      JSON.stringify({ type: "message", text: "msg-5-blocked" }),
+    );
+    expect(list.children).toHaveLength(5);
+    expect(input.value).toBe("");
+    expect(notice.hidden).toBe(true);
+    expect(charCount.hidden).toBe(true);
+
+    sockets[0]?.emitMessage({ type: "disconnected", reason: "PARTNER_LEFT" });
+    expect(timeouts.size).toBe(0);
+    dom.elements.get("#reenter-button")?.click();
+    dom.elements.get("#dev-enter-button")?.click();
+    sockets[1]?.emitMessage({ type: "queued" });
+    sockets[1]?.emitMessage({ type: "matched", durationMs: 300_000 });
+
+    submitText("fresh-session-msg");
+    expect(sockets[1]?.sent).toEqual([
+      JSON.stringify({ type: "message", text: "fresh-session-msg" }),
+    ]);
 
     client.destroy();
     shell.destroy();
