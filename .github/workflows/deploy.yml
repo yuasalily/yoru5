@@ -1,0 +1,87 @@
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_during_hours:
+        type: boolean
+        default: false
+        description: "Allow deploy during 23:00-24:00 JST operating hours (disconnects active chats)"
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Guard 23:00-24:00 JST operating hours
+        env:
+          FORCE_DURING_HOURS: ${{ inputs.force_during_hours }}
+        run: |
+          JST_HOUR="$(TZ=Asia/Tokyo date +%H)"
+          if [ "$JST_HOUR" = "23" ] && [ "$FORCE_DURING_HOURS" != "true" ]; then
+            echo "Refusing to deploy during 23:00-24:00 JST operating hours (current JST hour: ${JST_HOUR}). Re-run with force_during_hours=true to override." >&2
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify Turnstile sitekey is configured
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const html = fs.readFileSync("public/index.html", "utf8");
+            const match = html.match(/data-sitekey="([^"]+)"/);
+            if (!match || match[1].trim() === "") {
+              console.error("public/index.html must define a non-empty data-sitekey attribute before deploying.");
+              process.exit(1);
+            }
+          '
+
+      - name: Verify Wrangler config has no dev bypass flags
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const content = fs.readFileSync("wrangler.jsonc", "utf8");
+            for (const flag of ["DEV_BYPASS_HOURS", "DEV_BYPASS_TURNSTILE"]) {
+              if (content.includes(flag)) {
+                console.error(`wrangler.jsonc must not contain ${flag}`);
+                process.exit(1);
+              }
+            }
+          '
+
+      - name: Lint and format check
+        run: pnpm check
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Run tests
+        run: pnpm test
+
+      - name: Deploy to Cloudflare Workers
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm exec wrangler deploy
