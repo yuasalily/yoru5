@@ -12,6 +12,7 @@ export const DEFAULT_DOCUMENT_TITLE = "よるご";
 export const MATCHED_DOCUMENT_TITLE = "● マッチしました - よるご";
 export const PING_INTERVAL_MS = 15_000;
 export const COUNTDOWN_TICK_MS = 250;
+export const ENDING_SOON_MS = 30_000;
 export const TURNSTILE_SCRIPT_URL =
   "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
@@ -298,10 +299,12 @@ export function createAppShell(root, deps = {}) {
         : null);
 
   const sections = Array.from(root.querySelectorAll("[data-screen]"));
+  const chatCardEl = root.querySelector('[data-screen="CHATTING"]');
   const turnstileContainer = root.querySelector("#turnstile-container");
   const devEnterButton = root.querySelector("#dev-enter-button");
   const connectionErrorEl = root.querySelector("#connection-error");
   const countdownEl = root.querySelector("#countdown");
+  const countdownBarEl = root.querySelector("#countdown-bar");
   const messageListEl = root.querySelector("#message-list");
   const systemNoticeEl = root.querySelector("#system-notice");
   const endedReasonEl = root.querySelector("#ended-reason");
@@ -324,6 +327,9 @@ export function createAppShell(root, deps = {}) {
     }
     for (const section of sections) {
       section.hidden = section.dataset.screen !== nextScreen;
+    }
+    if (root.dataset) {
+      root.dataset.currentScreen = nextScreen;
     }
     currentScreen = nextScreen;
     return currentScreen;
@@ -349,11 +355,32 @@ export function createAppShell(root, deps = {}) {
     endedReasonEl.textContent = formatDisconnectReason(reason);
   };
 
-  const setCountdown = (remainingMs) => {
-    if (!countdownEl) {
-      return;
+  const setCountdown = (
+    remainingMs,
+    totalDurationMs = DEFAULT_CHAT_DURATION_MS,
+  ) => {
+    if (countdownEl) {
+      countdownEl.textContent = formatRemainingTime(remainingMs);
     }
-    countdownEl.textContent = formatRemainingTime(remainingMs);
+    const ending =
+      typeof remainingMs === "number" &&
+      Number.isFinite(remainingMs) &&
+      remainingMs > 0 &&
+      remainingMs <= ENDING_SOON_MS;
+    if (chatCardEl?.dataset) {
+      chatCardEl.dataset.ending = String(ending);
+    }
+    if (countdownBarEl?.style) {
+      const ratio =
+        typeof remainingMs === "number" &&
+        Number.isFinite(remainingMs) &&
+        typeof totalDurationMs === "number" &&
+        Number.isFinite(totalDurationMs) &&
+        totalDurationMs > 0
+          ? Math.max(0, Math.min(1, remainingMs / totalDurationMs))
+          : 0;
+      countdownBarEl.style.width = `${(ratio * 100).toFixed(2)}%`;
+    }
   };
 
   const appendMessage = (sender, text) => {
@@ -704,12 +731,12 @@ export function createChatClient(options) {
     }
 
     const deadlineMs = now() + durationMs;
-    shell.setCountdown(durationMs);
+    shell.setCountdown(durationMs, durationMs);
     clearCountdownTimer();
     if (durationMs > 0) {
       countdownTimerId = setIntervalFn(() => {
         const remainingMs = deadlineMs - now();
-        shell.setCountdown(remainingMs);
+        shell.setCountdown(remainingMs, durationMs);
         if (remainingMs <= 0) {
           clearCountdownTimer();
         }
@@ -979,7 +1006,7 @@ export function createChatClient(options) {
     shell.clearMessages();
     shell.setSystemNotice("");
     shell.setConnectionError("");
-    shell.setCountdown(DEFAULT_CHAT_DURATION_MS);
+    shell.setCountdown(DEFAULT_CHAT_DURATION_MS, DEFAULT_CHAT_DURATION_MS);
     shell.setDevEnterDisabled(false);
     if (messageInput) {
       messageInput.value = "";

@@ -1,19 +1,30 @@
 :root {
   color-scheme: dark;
-  --bg: #0b0f17;
-  --surface: #141b29;
-  --surface-elevated: #1b2436;
-  --border: #26324a;
-  --text: #e6edf7;
-  --text-muted: #9aa8bf;
-  --accent: #5c7cfa;
-  --accent-hover: #748ffc;
-  --danger-bg: #2f1720;
-  --danger-border: #7a2e43;
-  --danger-text: #ffb4c4;
-  --notice-bg: #1d263b;
-  --notice-border: #3a4c70;
-  --focus: #91a7ff;
+  --bg: #0a0d14;
+  --surface: rgba(20, 25, 36, 0.72);
+  --border: rgba(232, 230, 225, 0.09);
+  --border-strong: rgba(232, 230, 225, 0.22);
+  --text: #e8e6e1;
+  --text-strong: #f4f1ea;
+  --text-muted: #98a0b0;
+  --text-faint: #778094;
+  --accent: #dfd8c8;
+  --accent-hover: #f0ebe0;
+  --accent-text: #10141e;
+  --accent-soft: #c7bfa9;
+  --ending: #e4a987;
+  --danger-bg: rgba(94, 34, 48, 0.35);
+  --danger-border: rgba(224, 128, 148, 0.36);
+  --danger-text: #f3b8c5;
+  --notice-bg: rgba(228, 169, 135, 0.1);
+  --notice-border: rgba(228, 169, 135, 0.25);
+  --notice-text: #e4c2ae;
+  --focus: #dfd8c8;
+  --font-serif:
+    "Hiragino Mincho ProN", "Yu Mincho", "YuMincho", "Times New Roman", serif;
+  --font-sans:
+    system-ui, -apple-system, BlinkMacSystemFont, "Hiragino Sans",
+    "Yu Gothic UI", "Segoe UI", sans-serif;
 }
 
 *,
@@ -30,54 +41,101 @@ html,
 body {
   margin: 0;
   min-height: 100%;
-  background-color: var(--bg);
+  background:
+    radial-gradient(
+      circle at 50% 0%,
+      rgba(180, 196, 224, 0.09) 0%,
+      rgba(10, 13, 20, 0) 56%
+    ),
+    var(--bg);
   color: var(--text);
-  font-family:
-    system-ui, -apple-system, BlinkMacSystemFont, "Hiragino Sans",
-    "Yu Gothic UI", "Segoe UI", sans-serif;
-  line-height: 1.6;
+  font-family: var(--font-sans);
+  line-height: 1.65;
   -webkit-font-smoothing: antialiased;
 }
 
 body {
   display: flex;
   justify-content: center;
-  padding: 24px 16px;
+  min-height: 100dvh;
 }
 
 .app {
   width: 100%;
-  max-width: 600px;
+  max-width: 560px;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  justify-content: center;
+  gap: 28px;
+  padding: 40px 20px 28px;
+}
+
+.app[data-current-screen="CHATTING"] {
+  justify-content: flex-start;
+  gap: 14px;
+  padding: 16px 20px 20px;
 }
 
 .app-header {
   text-align: center;
-  padding: 8px 0;
+  padding: 4px 0;
+}
+
+.app[data-current-screen="CHATTING"] .app-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  padding: 0 2px;
 }
 
 .app-title {
   margin: 0;
-  font-size: 1.75rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-family: var(--font-serif);
+  font-size: 2.1rem;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  color: var(--text-strong);
+}
+
+.app[data-current-screen="CHATTING"] .app-title {
+  font-size: 1.1rem;
 }
 
 .app-subtitle {
-  margin: 6px 0 0;
+  margin: 10px 0 0;
   color: var(--text-muted);
-  font-size: 0.9rem;
+  font-size: 0.86rem;
+  letter-spacing: 0.08em;
+}
+
+.app[data-current-screen="CHATTING"] .app-subtitle {
+  margin: 0;
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+}
+
+.app-schedule {
+  margin: 10px 0 0;
+  color: var(--text-faint);
+  font-size: 0.8rem;
+  letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums;
+}
+
+.app[data-current-screen="CHATTING"] .app-schedule {
+  display: none;
 }
 
 .card {
-  background-color: var(--surface);
+  background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 24px;
+  border-radius: 18px;
+  padding: 28px 26px;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
 }
 
 .card:not([hidden]) {
@@ -86,8 +144,11 @@ body {
 
 .card h2 {
   margin: 0;
-  font-size: 1.15rem;
-  font-weight: 600;
+  font-family: var(--font-serif);
+  font-size: 1.18rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--text-strong);
 }
 
 .card p {
@@ -101,12 +162,29 @@ body {
 
 .rules-list {
   margin: 0;
-  padding-left: 1.25rem;
+  padding-left: 0;
+  list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   color: var(--text-muted);
-  font-size: 0.94rem;
+  font-size: 0.93rem;
+}
+
+.rules-list li {
+  position: relative;
+  padding-left: 14px;
+}
+
+.rules-list li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.7em;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background-color: var(--accent-soft);
 }
 
 .turnstile-slot {
@@ -119,6 +197,33 @@ body {
   display: flex;
 }
 
+.queue-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--accent);
+  flex-shrink: 0;
+  animation: gentle-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes gentle-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -127,12 +232,13 @@ body {
 
 button {
   font: inherit;
-  border-radius: 10px;
-  padding: 10px 18px;
+  border-radius: 999px;
+  padding: 10px 20px;
   cursor: pointer;
   transition:
     background-color 0.15s ease,
     border-color 0.15s ease,
+    color 0.15s ease,
     opacity 0.15s ease;
 }
 
@@ -150,8 +256,9 @@ input:focus-visible {
 .primary-button {
   border: 1px solid transparent;
   background-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-text);
   font-weight: 600;
+  letter-spacing: 0.04em;
 }
 
 .primary-button:hover:not(:disabled) {
@@ -159,35 +266,40 @@ input:focus-visible {
 }
 
 .secondary-button {
-  border: 1px solid var(--border);
-  background-color: var(--surface-elevated);
+  border: 1px solid rgba(232, 230, 225, 0.16);
+  background-color: transparent;
   color: var(--text);
+  padding: 8px 16px;
+  font-size: 0.88rem;
 }
 
 .secondary-button:hover:not(:disabled) {
-  border-color: var(--text-muted);
+  border-color: var(--border-strong);
 }
 
 .alert-error {
   padding: 12px 14px;
-  border-radius: 10px;
+  border-radius: 12px;
   background-color: var(--danger-bg);
   border: 1px solid var(--danger-border);
   color: var(--danger-text);
-  font-size: 0.92rem;
-}
-
-.system-notice {
-  padding: 10px 12px;
-  border-radius: 10px;
-  background-color: var(--notice-bg);
-  border: 1px solid var(--notice-border);
-  color: var(--text-muted);
   font-size: 0.9rem;
 }
 
+.system-notice {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background-color: var(--notice-bg);
+  border: 1px solid var(--notice-border);
+  color: var(--notice-text);
+  font-size: 0.88rem;
+}
+
 .chat-card {
-  gap: 14px;
+  flex: 1;
+  min-height: 0;
+  padding: 18px 20px;
+  gap: 12px;
 }
 
 .chat-header {
@@ -195,92 +307,159 @@ input:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border);
+}
+
+.countdown-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.countdown-label {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
 }
 
 .countdown {
   font-size: 1.25rem;
-  font-weight: 700;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.08em;
+  color: var(--text-strong);
+  transition: color 0.3s ease;
+}
+
+.chat-card[data-ending="true"] .countdown {
+  color: var(--ending);
+}
+
+.time-bar {
+  width: 100%;
+  height: 2px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.time-bar-fill {
+  height: 100%;
+  width: 100%;
+  background-color: var(--accent-soft);
+  transition:
+    width 0.25s linear,
+    background-color 0.3s ease;
+}
+
+.chat-card[data-ending="true"] .time-bar-fill {
+  background-color: var(--ending);
 }
 
 .message-list {
-  min-height: 280px;
-  max-height: 50vh;
+  flex: 1;
+  min-height: 260px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border-radius: 10px;
-  background-color: var(--bg);
-  border: 1px solid var(--border);
+  gap: 12px;
+  padding: 8px 2px;
 }
 
 .message {
   max-width: 82%;
-  padding: 8px 12px;
-  border-radius: 10px;
+  padding: 10px 14px;
+  border-radius: 16px;
   font-size: 0.95rem;
-  line-height: 1.5;
+  line-height: 1.55;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
 
 .message-self {
   align-self: flex-end;
-  background-color: var(--accent);
-  color: #ffffff;
+  background: rgba(223, 216, 200, 0.14);
+  border: 1px solid rgba(223, 216, 200, 0.22);
+  color: var(--text-strong);
+  border-bottom-right-radius: 4px;
 }
 
 .message-partner {
   align-self: flex-start;
-  background-color: var(--surface-elevated);
-  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   color: var(--text);
+  border-bottom-left-radius: 4px;
 }
 
 .chat-form {
   display: flex;
   gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 
 .chat-form input {
   flex: 1;
   min-width: 0;
   font: inherit;
-  padding: 10px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background-color: var(--bg);
-  color: var(--text);
+  padding: 10px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(10, 13, 20, 0.8);
+  color: var(--text-strong);
 }
 
 .chat-form input::placeholder {
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 .ended-reason {
   color: var(--text);
-  font-size: 0.98rem;
+  font-size: 0.96rem;
 }
 
 @media (max-width: 480px) {
-  body {
-    padding: 16px 12px;
+  .app {
+    padding: 28px 14px 20px;
+    gap: 22px;
+  }
+
+  .app[data-current-screen="CHATTING"] {
+    padding: 12px 12px 14px;
+    gap: 10px;
+  }
+
+  .app[data-current-screen="CHATTING"] .app-subtitle {
+    display: none;
   }
 
   .card {
-    padding: 18px;
+    padding: 22px 18px;
+  }
+
+  .chat-card {
+    padding: 14px 14px;
   }
 
   .chat-form {
-    flex-direction: column;
+    gap: 8px;
   }
 
-  .chat-form .primary-button {
-    width: 100%;
+  .chat-form button {
+    padding: 10px 16px;
+    flex-shrink: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dot {
+    animation: none;
+    opacity: 0.7;
+  }
+
+  button,
+  .countdown,
+  .time-bar-fill {
+    transition: none;
   }
 }
