@@ -54,6 +54,9 @@ export async function handleWorkerRequest(
     if (!verified) {
       return new Response("Forbidden", { status: 403 });
     }
+    if (!isBypassEnabled(env.DEV_BYPASS_HOURS) && !isEntryOpen(now())) {
+      return new Response("Forbidden", { status: 403 });
+    }
   }
 
   const id = env.CHAT_ROOM.idFromName(GLOBAL_CHAT_ROOM_NAME);

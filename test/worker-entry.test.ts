@@ -443,6 +443,29 @@ describe("handleWorkerRequest", () => {
     expect(chatRoom.get).not.toHaveBeenCalled();
   });
 
+  it("returns 403 without calling DO when 23:55:00 JST passes during Turnstile verification", async () => {
+    const { env, chatRoom } = createEnv();
+    let currentTimeMs = jst("2026-06-15T23:54:59.950");
+    const fetchFn = vi.fn<FetchLike>(async () => {
+      currentTimeMs = jst("2026-06-15T23:55:00.050");
+      return new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const response = await handleWorkerRequest(createWsRequest(), env, {
+      now: () => currentTimeMs,
+      fetchFn,
+    });
+
+    expect(response.status).toBe(403);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(chatRoom.idFromName).not.toHaveBeenCalled();
+    expect(chatRoom.get).not.toHaveBeenCalled();
+    expect(chatRoom.stubFetch).not.toHaveBeenCalled();
+  });
+
   it("skips Turnstile only when DEV_BYPASS_TURNSTILE is 'true'", async () => {
     const bypassed = createEnv({
       DEV_BYPASS_TURNSTILE: "true",
