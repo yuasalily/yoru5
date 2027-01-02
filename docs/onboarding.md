@@ -54,7 +54,7 @@ pnpm check && pnpm typecheck && pnpm test
 
 - `biome check .` がエラーなしで終了します。
 - `tsc --noEmit` がエラーなしで終了します。
-- `vitest run` が全9ファイル、160テストをパスして終了します。
+- `vitest run` が全9ファイル、181テストをパスして終了します。
 
 ## 4. ローカル開発サーバーを起動する
 

@@ -278,10 +278,7 @@ function createFakeAppDom(sitekey = "") {
       "#turnstile-container",
       createFakeElement("turnstile-container", { dataset: { sitekey } }),
     ],
-    [
-      "#dev-enter-button",
-      createFakeElement("dev-enter-button", { hidden: true }),
-    ],
+    ["#enter-button", createFakeElement("enter-button")],
     [
       "#connection-error",
       createFakeElement("connection-error", { hidden: true }),
@@ -472,13 +469,17 @@ function createFakeWindowTarget(): FakeWindowTarget {
 
 interface TurnstileRenderOptions {
   sitekey: string;
+  theme?: string;
+  execution?: string;
   callback: (token: string) => void;
   "error-callback": () => void;
   "expired-callback": () => void;
+  "timeout-callback": () => void;
 }
 
 interface FakeTurnstileApi {
   render: ReturnType<typeof vi.fn>;
+  execute: ReturnType<typeof vi.fn>;
   reset: ReturnType<typeof vi.fn>;
   remove: ReturnType<typeof vi.fn>;
   lastOptions: () => TurnstileRenderOptions | null;
@@ -495,6 +496,7 @@ function createFakeTurnstileApi(): FakeTurnstileApi {
       nextWidgetIndex += 1;
       return widgetId;
     }),
+    execute: vi.fn(),
     reset: vi.fn(),
     remove: vi.fn(),
     lastOptions: () => latestOptions,
@@ -1011,7 +1013,9 @@ describe("createAppShell", () => {
     expect(shell.isDevBypass()).toBe(false);
     expect(shell.getSiteKey()).toBe("0x4AAAAAA_PUBLIC_KEY");
     expect(dom.elements.get("#turnstile-container")?.hidden).toBe(false);
-    expect(dom.elements.get("#dev-enter-button")?.hidden).toBe(true);
+    expect(dom.elements.get("#enter-button")?.hidden).toBe(false);
+    expect(dom.elements.get("#enter-button")?.textContent).toBe("入室する");
+    expect(dom.elements.get("#enter-button")?.disabled).toBe(false);
     expect(dom.sections.filter((section) => !section.hidden)).toHaveLength(1);
 
     shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
@@ -1051,7 +1055,25 @@ describe("createAppShell", () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it("enables dev enter button and hides Turnstile slot in localhost dev bypass mode", () => {
+  it("disables enter button by default when sitekey is empty in normal mode", () => {
+    const dom = createFakeAppDom("");
+    const shell = createAppShell(dom.root, {
+      now: () => jst("2026-06-15T23:10:00.000"),
+      location: { hostname: "yoru5.example", search: "" },
+      reload: vi.fn(),
+    });
+
+    expect(shell.getScreen()).toBe("IDLE");
+    expect(shell.isDevBypass()).toBe(false);
+    expect(dom.elements.get("#turnstile-container")?.hidden).toBe(false);
+    expect(dom.elements.get("#enter-button")?.hidden).toBe(false);
+    expect(dom.elements.get("#enter-button")?.textContent).toBe("入室する");
+    expect(dom.elements.get("#enter-button")?.disabled).toBe(true);
+
+    shell.destroy();
+  });
+
+  it("configures unified enter button and hides Turnstile slot in localhost dev bypass mode", () => {
     const dom = createFakeAppDom("0x4AAAAAA_PUBLIC_KEY");
     const shell = createAppShell(dom.root, {
       now: () => jst("2026-06-15T12:00:00.000"),
@@ -1062,7 +1084,11 @@ describe("createAppShell", () => {
     expect(shell.getScreen()).toBe("IDLE");
     expect(shell.isDevBypass()).toBe(true);
     expect(dom.elements.get("#turnstile-container")?.hidden).toBe(true);
-    expect(dom.elements.get("#dev-enter-button")?.hidden).toBe(false);
+    expect(dom.elements.get("#enter-button")?.hidden).toBe(false);
+    expect(dom.elements.get("#enter-button")?.textContent).toBe(
+      "入室する（ローカル開発モード）",
+    );
+    expect(dom.elements.get("#enter-button")?.disabled).toBe(false);
 
     shell.destroy();
   });
@@ -1087,11 +1113,16 @@ describe("public/index.html static contract", () => {
     expect(html).toContain('href="/style.css"');
     expect(html).toContain('<script type="module" src="/app.js"></script>');
     expect(html).toContain('id="turnstile-container"');
+    expect(html).toContain('id="enter-button"');
+    expect(html).not.toContain('id="dev-enter-button"');
+    expect(html).toMatch(
+      /<button[^>]*id="enter-button"(?![^>]*\bhidden\b)[^>]*>/,
+    );
     expect(html).toContain('id="countdown-bar"');
     expect(html).toContain('id="chat-topic"');
     expect(html).toContain('id="chat-topic-text"');
     expect(html).toContain('id="char-count"');
-    expect(html).toContain('data-sitekey=""');
+    expect(html).toMatch(/id="turnstile-container"[^>]*\bdata-sitekey="/);
 
     for (const screen of SCREEN_STATES) {
       expect(html).toContain(`data-screen="${screen}"`);
@@ -1486,10 +1517,10 @@ describe("createAppShell chat extensions", () => {
     shell.setSystemNotice("");
     expect(dom.elements.get("#system-notice")?.hidden).toBe(true);
 
-    shell.setDevEnterDisabled(true);
-    expect(dom.elements.get("#dev-enter-button")?.disabled).toBe(true);
-    shell.setDevEnterDisabled(false);
-    expect(dom.elements.get("#dev-enter-button")?.disabled).toBe(false);
+    shell.setEnterDisabled(true);
+    expect(dom.elements.get("#enter-button")?.disabled).toBe(true);
+    shell.setEnterDisabled(false);
+    expect(dom.elements.get("#enter-button")?.disabled).toBe(false);
 
     shell.setScreen("ENDED");
     dom.elements.get("#reenter-button")?.click();
@@ -1583,9 +1614,9 @@ describe("createChatClient", () => {
     expect(loadTurnstile).not.toHaveBeenCalled();
     expect(client.getPhase()).toBe("IDLE");
 
-    dom.elements.get("#dev-enter-button")?.click();
+    dom.elements.get("#enter-button")?.click();
     expect(client.getPhase()).toBe("CONNECTING");
-    expect(dom.elements.get("#dev-enter-button")?.disabled).toBe(true);
+    expect(dom.elements.get("#enter-button")?.disabled).toBe(true);
     expect(sockets).toHaveLength(1);
     expect(sockets[0]?.url).toBe("ws://localhost:8787/ws");
 
@@ -1714,13 +1745,13 @@ describe("createChatClient", () => {
     expect(shell.getScreen()).toBe("IDLE");
     expect(list?.children).toHaveLength(0);
     expect(dom.elements.get("#countdown")?.textContent).toBe("05:00");
-    expect(dom.elements.get("#dev-enter-button")?.disabled).toBe(false);
+    expect(dom.elements.get("#enter-button")?.disabled).toBe(false);
 
     client.destroy();
     shell.destroy();
   });
 
-  it("loads Turnstile only in IDLE normal mode with sitekey, handles errors/expiry, and removes on CLOSED reenter", async () => {
+  it("renders Turnstile in dark explicit-execute mode, resets on IDLE return without synchronous reset on click, and removes on CLOSED reenter", async () => {
     const dom = createFakeAppDom("0x4AAAAAA_LIVE");
     let nowMs = jst("2026-06-15T23:10:00.000");
     const turnstile = createFakeTurnstileApi();
@@ -1728,6 +1759,7 @@ describe("createChatClient", () => {
     const sockets: FakeWebSocket[] = [];
     const windowTarget = createFakeWindowTarget();
     const documentTarget = createFakeDocumentTarget();
+    const enterButton = dom.elements.get("#enter-button");
 
     let client: ReturnType<typeof createChatClient> | null = null;
     const shell = createAppShell(dom.root, {
@@ -1768,18 +1800,29 @@ describe("createChatClient", () => {
 
     const options = turnstile.lastOptions();
     expect(options?.sitekey).toBe("0x4AAAAAA_LIVE");
+    expect(options?.theme).toBe("dark");
+    expect(options?.execution).toBe("execute");
 
-    options?.["error-callback"]();
-    expect(dom.elements.get("#connection-error")?.hidden).toBe(false);
-    expect(dom.elements.get("#connection-error")?.textContent).toBe(
-      CONNECTION_ERROR_MESSAGE,
-    );
+    expect(turnstile.execute).not.toHaveBeenCalled();
+    expect(turnstile.reset).not.toHaveBeenCalled();
+    expect(sockets).toHaveLength(0);
+    expect(enterButton?.disabled).toBe(false);
 
-    options?.["expired-callback"]();
-    expect(turnstile.reset).toHaveBeenCalledWith("widget-0");
+    options?.callback("unsolicited-token");
+    expect(client.getPhase()).toBe("IDLE");
+    expect(sockets).toHaveLength(0);
+
+    enterButton?.click();
+    expect(client.getPhase()).toBe("VERIFYING");
+    expect(enterButton?.disabled).toBe(true);
+    expect(turnstile.reset).not.toHaveBeenCalled();
+    expect(turnstile.execute).toHaveBeenCalledTimes(1);
+    expect(turnstile.execute).toHaveBeenCalledWith("widget-0");
+    expect(sockets).toHaveLength(0);
 
     options?.callback("token/abc+1");
     expect(client.getPhase()).toBe("CONNECTING");
+    expect(sockets).toHaveLength(1);
     expect(sockets[0]?.url).toBe(
       "wss://yoru5.example/ws?token=token%2Fabc%2B1",
     );
@@ -1788,21 +1831,436 @@ describe("createChatClient", () => {
     sockets[0]?.emitClose();
     expect(client.getPhase()).toBe("IDLE");
     expect(shell.getScreen()).toBe("IDLE");
+    expect(enterButton?.disabled).toBe(false);
+    expect(dom.elements.get("#connection-error")?.hidden).toBe(false);
     expect(dom.elements.get("#connection-error")?.textContent).toBe(
       CONNECTION_ERROR_MESSAGE,
     );
-    expect(turnstile.reset).toHaveBeenCalledTimes(2);
+    expect(turnstile.reset).toHaveBeenCalledTimes(1);
+    expect(turnstile.reset).toHaveBeenCalledWith("widget-0");
+    expect(turnstile.execute).toHaveBeenCalledTimes(1);
+
+    options?.callback("idle-token");
+    options?.["error-callback"]();
+    options?.["expired-callback"]();
+    options?.["timeout-callback"]();
+    expect(client.getPhase()).toBe("IDLE");
+    expect(turnstile.reset).toHaveBeenCalledTimes(1);
+    expect(turnstile.execute).toHaveBeenCalledTimes(1);
+
+    enterButton?.click();
+    expect(client.getPhase()).toBe("VERIFYING");
+    expect(enterButton?.disabled).toBe(true);
+    expect(dom.elements.get("#connection-error")?.hidden).toBe(true);
+    expect(turnstile.reset).toHaveBeenCalledTimes(1);
+    expect(turnstile.execute).toHaveBeenCalledTimes(2);
+    expect(turnstile.execute).toHaveBeenLastCalledWith("widget-0");
 
     options?.callback("token-2");
+    expect(client.getPhase()).toBe("CONNECTING");
     sockets[1]?.emitMessage({ type: "queued" });
     sockets[1]?.emitMessage({ type: "disconnected", reason: "CLOSED" });
     expect(client.getPhase()).toBe("ENDED");
+
+    dom.elements.get("#reenter-button")?.click();
+    expect(client.getPhase()).toBe("IDLE");
+    expect(shell.getScreen()).toBe("IDLE");
+    expect(enterButton?.disabled).toBe(false);
+    expect(turnstile.render).toHaveBeenCalledTimes(1);
+    expect(turnstile.reset).toHaveBeenCalledTimes(2);
+    expect(turnstile.reset).toHaveBeenLastCalledWith("widget-0");
+    expect(turnstile.execute).toHaveBeenCalledTimes(2);
+
+    enterButton?.click();
+    expect(turnstile.reset).toHaveBeenCalledTimes(2);
+    expect(turnstile.execute).toHaveBeenCalledTimes(3);
+    options?.callback("token-3");
+    sockets[2]?.emitMessage({ type: "queued" });
+    sockets[2]?.emitMessage({ type: "disconnected", reason: "CLOSED" });
 
     nowMs = jst("2026-06-15T23:56:00.000");
     dom.elements.get("#reenter-button")?.click();
     expect(client.getPhase()).toBe("CLOSED");
     expect(shell.getScreen()).toBe("CLOSED");
     expect(turnstile.remove).toHaveBeenCalledWith("widget-0");
+
+    client.destroy();
+    shell.destroy();
+  });
+
+  it("returns to IDLE with error and resets on Turnstile error-callback and expired-callback during VERIFYING", async () => {
+    const dom = createFakeAppDom("0x4AAAAAA_ERR");
+    const turnstile = createFakeTurnstileApi();
+    const loadTurnstile = vi.fn().mockResolvedValue(turnstile);
+    const sockets: FakeWebSocket[] = [];
+    const enterButton = dom.elements.get("#enter-button");
+
+    const shell = createAppShell(dom.root, {
+      now: () => jst("2026-06-15T23:10:00.000"),
+      location: {
+        protocol: "https:",
+        host: "yoru5.example",
+        hostname: "yoru5.example",
+        search: "",
+      },
+    });
+
+    const client = createChatClient({
+      root: dom.root,
+      shell,
+      location: {
+        protocol: "https:",
+        host: "yoru5.example",
+        hostname: "yoru5.example",
+        search: "",
+      },
+      createWebSocket: (url: string) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      loadTurnstile,
+    });
+
+    await flushMicrotasks();
+    const options = turnstile.lastOptions();
+
+    options?.["expired-callback"]();
+    options?.["error-callback"]();
+    options?.["timeout-callback"]();
+    expect(client.getPhase()).toBe("IDLE");
+    expect(dom.elements.get("#connection-error")?.hidden).toBe(true);
+    expect(turnstile.reset).not.toHaveBeenCalled();
+
+    enterButton?.click();
+    expect(client.getPhase()).toBe("VERIFYING");
+    expect(enterButton?.disabled).toBe(true);
+    expect(turnstile.reset).not.toHaveBeenCalled();
+    expect(turnstile.execute).toHaveBeenCalledTimes(1);
+
+    options?.["error-callback"]();
+    expect(client.getPhase()).toBe("IDLE");
+    expect(enterButton?.disabled).toBe(false);
+    expect(dom.elements.get("#connection-error")?.hidden).toBe(false);
+    expect(dom.elements.get("#connection-error")?.textContent).toBe(
+      CONNECTION_ERROR_MESSAGE,
+    );
+    expect(turnstile.reset).toHaveBeenCalledTimes(1);
+    expect(turnstile.reset).toHaveBeenLastCalledWith("widget-0");
+    expect(turnstile.execute).toHaveBeenCalledTimes(1);
+
+    enterButton?.click();
+    expect(client.getPhase()).toBe("VERIFYING");
+    expect(turnstile.reset).toHaveBeenCalledTimes(1);
+    expect(turnstile.execute).toHaveBeenCalledTimes(2);
+
+    options?.["expired-callback"]();
+    expect(client.getPhase()).toBe("IDLE");
+    expect(enterButton?.disabled).toBe(false);
+    expect(dom.elements.get("#connection-error")?.hidden).toBe(false);
+    expect(dom.elements.get("#connection-error")?.textContent).toBe(
+      CONNECTION_ERROR_MESSAGE,
+    );
+    expect(turnstile.reset).toHaveBeenCalledTimes(2);
+    expect(turnstile.reset).toHaveBeenLastCalledWith("widget-0");
+    expect(turnstile.execute).toHaveBeenCalledTimes(2);
+
+    enterButton?.click();
+    expect(turnstile.reset).toHaveBeenCalledTimes(2);
+    expect(turnstile.execute).toHaveBeenCalledTimes(3);
+    options?.callback("tok-after-retry");
+    expect(client.getPhase()).toBe("CONNECTING");
+    expect(sockets).toHaveLength(1);
+
+    client.destroy();
+    shell.destroy();
+  });
+
+  it("handles Turnstile timeout-callback during VERIFYING, ignores callbacks fired during reset, and executes on next click without extra reset", async () => {
+    const dom = createFakeAppDom("0x4AAAAAA_TIMEOUT");
+    const turnstile = createFakeTurnstileApi();
+    const loadTurnstile = vi.fn().mockResolvedValue(turnstile);
+    const sockets: FakeWebSocket[] = [];
+    const enterButton = dom.elements.get("#enter-button");
+
+    const shell = createAppShell(dom.root, {
+      now: () => jst("2026-06-15T23:10:00.000"),
+      location: {
+        protocol: "https:",
+        host: "yoru5.example",
+        hostname: "yoru5.example",
+        search: "",
+      },
+    });
+
+    const client = createChatClient({
+      root: dom.root,
+      shell,
+      location: {
+        protocol: "https:",
+        host: "yoru5.example",
+        hostname: "yoru5.example",
+        search: "",
+      },
+      createWebSocket: (url: string) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      loadTurnstile,
+    });
+
+    await flushMicrotasks();
+    const options = turnstile.lastOptions();
+
+    turnstile.reset.mockImplementationOnce(() => {
+      options?.["error-callback"]();
+      options?.["timeout-callback"]();
+      options?.callback("stale-during-reset");
+    });
+
+    enterButton?.click();
+    expect(client.getPhase()).toBe("VERIFYING");
+    expect(enterButton?.disabled).toBe(true);
+    expect(turnstile.reset).not.toHaveBeenCalled();
+    expect(turnstile.execute).toHaveBeenCalledTimes(1);
+
+    options?.["timeout-callback"]();
+    expect(client.getPhase()).toBe("IDLE");
+    expect(enterButton?.disabled).toBe(false);
+    expect(dom.elements.get("#connection-error")?.hidden).toBe(false);
+    expect(dom.elements.get("#connection-error")?.textContent).toBe(
+      CONNECTION_ERROR_MESSAGE,
+    );
+    expect(turnstile.reset).toHaveBeenCalledTimes(1);
+    expect(turnstile.reset).toHaveBeenCalledWith("widget-0");
+    expect(turnstile.execute).toHaveBeenCalledTimes(1);
+    expect(sockets).toHaveLength(0);
+
+    enterButton?.click();
+    expect(client.getPhase()).toBe("VERIFYING");
+    expect(enterButton?.disabled).toBe(true);
+    expect(turnstile.reset).toHaveBeenCalledTimes(1);
+    expect(turnstile.execute).toHaveBeenCalledTimes(2);
+    expect(turnstile.execute).toHaveBeenLastCalledWith("widget-0");
+
+    options?.callback("tok-after-timeout");
+    expect(client.getPhase()).toBe("CONNECTING");
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]?.url).toBe(
+      "wss://yoru5.example/ws?token=tok-after-timeout",
+    );
+
+    client.destroy();
+    shell.destroy();
+  });
+
+  it("removes the Turnstile widget if reset throws and re-renders cleanly on the next enter click", async () => {
+    const dom = createFakeAppDom("0x4AAAAAA_RESET_THROW");
+    const turnstile = createFakeTurnstileApi();
+    turnstile.reset.mockImplementationOnce(() => {
+      throw new Error("reset failed");
+    });
+    const loadTurnstile = vi.fn().mockResolvedValue(turnstile);
+    const sockets: FakeWebSocket[] = [];
+    const enterButton = dom.elements.get("#enter-button");
+
+    const shell = createAppShell(dom.root, {
+      now: () => jst("2026-06-15T23:10:00.000"),
+      location: {
+        protocol: "https:",
+        host: "yoru5.example",
+        hostname: "yoru5.example",
+        search: "",
+      },
+    });
+
+    const client = createChatClient({
+      root: dom.root,
+      shell,
+      location: {
+        protocol: "https:",
+        host: "yoru5.example",
+        hostname: "yoru5.example",
+        search: "",
+      },
+      createWebSocket: (url: string) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      loadTurnstile,
+    });
+
+    await flushMicrotasks();
+    expect(turnstile.render).toHaveBeenCalledTimes(1);
+
+    enterButton?.click();
+    expect(client.getPhase()).toBe("VERIFYING");
+    expect(turnstile.execute).toHaveBeenCalledTimes(1);
+    expect(turnstile.execute).toHaveBeenLastCalledWith("widget-0");
+
+    turnstile.lastOptions()?.["error-callback"]();
+    expect(client.getPhase()).toBe("IDLE");
+    expect(enterButton?.disabled).toBe(false);
+    expect(dom.elements.get("#connection-error")?.textContent).toBe(
+      CONNECTION_ERROR_MESSAGE,
+    );
+    expect(turnstile.reset).toHaveBeenCalledTimes(1);
+    expect(turnstile.reset).toHaveBeenCalledWith("widget-0");
+    expect(turnstile.remove).toHaveBeenCalledTimes(1);
+    expect(turnstile.remove).toHaveBeenCalledWith("widget-0");
+
+    enterButton?.click();
+    expect(client.getPhase()).toBe("VERIFYING");
+    await flushMicrotasks();
+
+    expect(turnstile.render).toHaveBeenCalledTimes(2);
+    expect(turnstile.reset).toHaveBeenCalledTimes(1);
+    expect(turnstile.execute).toHaveBeenCalledTimes(2);
+    expect(turnstile.execute).toHaveBeenLastCalledWith("widget-1");
+
+    turnstile.lastOptions()?.callback("tok-after-rerender");
+    expect(client.getPhase()).toBe("CONNECTING");
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]?.url).toBe(
+      "wss://yoru5.example/ws?token=tok-after-rerender",
+    );
+
+    client.destroy();
+    shell.destroy();
+  });
+
+  it("executes Turnstile once rendered when #enter-button is clicked while script is still loading", async () => {
+    const dom = createFakeAppDom("0x4AAAAAA_PENDING");
+    const turnstile = createFakeTurnstileApi();
+    let resolveTurnstile: (api: FakeTurnstileApi) => void = () => {};
+    const loadTurnstile = vi.fn(
+      () =>
+        new Promise<FakeTurnstileApi>((resolve) => {
+          resolveTurnstile = resolve;
+        }),
+    );
+    const sockets: FakeWebSocket[] = [];
+    const enterButton = dom.elements.get("#enter-button");
+
+    const shell = createAppShell(dom.root, {
+      now: () => jst("2026-06-15T23:10:00.000"),
+      location: {
+        protocol: "https:",
+        host: "yoru5.example",
+        hostname: "yoru5.example",
+        search: "",
+      },
+    });
+
+    const client = createChatClient({
+      root: dom.root,
+      shell,
+      location: {
+        protocol: "https:",
+        host: "yoru5.example",
+        hostname: "yoru5.example",
+        search: "",
+      },
+      createWebSocket: (url: string) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      loadTurnstile,
+    });
+
+    expect(loadTurnstile).toHaveBeenCalledTimes(1);
+    expect(turnstile.render).not.toHaveBeenCalled();
+
+    enterButton?.click();
+    expect(client.getPhase()).toBe("VERIFYING");
+    expect(enterButton?.disabled).toBe(true);
+    expect(loadTurnstile).toHaveBeenCalledTimes(1);
+
+    resolveTurnstile(turnstile);
+    await flushMicrotasks();
+
+    expect(turnstile.render).toHaveBeenCalledTimes(1);
+    expect(turnstile.reset).not.toHaveBeenCalled();
+    expect(turnstile.execute).toHaveBeenCalledTimes(1);
+    expect(turnstile.execute).toHaveBeenCalledWith("widget-0");
+
+    turnstile.lastOptions()?.callback("pending-token");
+    expect(client.getPhase()).toBe("CONNECTING");
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]?.url).toBe("wss://yoru5.example/ws?token=pending-token");
+
+    client.destroy();
+    shell.destroy();
+  });
+
+  it("recovers to IDLE when Turnstile script load or execute/reset throws during VERIFYING", async () => {
+    const dom = createFakeAppDom("0x4AAAAAA_THROW");
+    const turnstile = createFakeTurnstileApi();
+    turnstile.execute.mockImplementationOnce(() => {
+      throw new Error("execute failed");
+    });
+
+    let shouldFailLoad = true;
+    const loadTurnstile = vi.fn(() =>
+      shouldFailLoad
+        ? Promise.reject(new Error("script failed"))
+        : Promise.resolve(turnstile),
+    );
+    const enterButton = dom.elements.get("#enter-button");
+
+    const shell = createAppShell(dom.root, {
+      now: () => jst("2026-06-15T23:10:00.000"),
+      location: {
+        protocol: "https:",
+        host: "yoru5.example",
+        hostname: "yoru5.example",
+        search: "",
+      },
+    });
+    const client = createChatClient({
+      root: dom.root,
+      shell,
+      location: {
+        protocol: "https:",
+        host: "yoru5.example",
+        hostname: "yoru5.example",
+        search: "",
+      },
+      loadTurnstile,
+    });
+
+    enterButton?.click();
+    expect(client.getPhase()).toBe("VERIFYING");
+    expect(enterButton?.disabled).toBe(true);
+
+    await flushMicrotasks();
+    expect(client.getPhase()).toBe("IDLE");
+    expect(enterButton?.disabled).toBe(false);
+    expect(dom.elements.get("#connection-error")?.textContent).toBe(
+      CONNECTION_ERROR_MESSAGE,
+    );
+
+    shouldFailLoad = false;
+    enterButton?.click();
+    expect(client.getPhase()).toBe("VERIFYING");
+    await flushMicrotasks();
+
+    expect(turnstile.render).toHaveBeenCalledTimes(1);
+    expect(turnstile.execute).toHaveBeenCalledTimes(1);
+    expect(turnstile.reset).toHaveBeenCalledTimes(1);
+    expect(client.getPhase()).toBe("IDLE");
+    expect(enterButton?.disabled).toBe(false);
+    expect(dom.elements.get("#connection-error")?.textContent).toBe(
+      CONNECTION_ERROR_MESSAGE,
+    );
+
+    enterButton?.click();
+    expect(client.getPhase()).toBe("VERIFYING");
+    expect(turnstile.reset).toHaveBeenCalledTimes(1);
+    expect(turnstile.execute).toHaveBeenCalledTimes(2);
 
     client.destroy();
     shell.destroy();
@@ -1846,6 +2304,9 @@ describe("createChatClient", () => {
       shell: emptyKeyShell,
       loadTurnstile,
     });
+    expect(emptyKeyClient.getPhase()).toBe("IDLE");
+    expect(emptyKeyDom.elements.get("#enter-button")?.disabled).toBe(true);
+    emptyKeyDom.elements.get("#enter-button")?.click();
     expect(emptyKeyClient.getPhase()).toBe("IDLE");
     expect(loadTurnstile).not.toHaveBeenCalled();
 
@@ -1936,7 +2397,7 @@ describe("createChatClient", () => {
       documentTarget,
     });
 
-    dom.elements.get("#dev-enter-button")?.click();
+    dom.elements.get("#enter-button")?.click();
     sockets[0]?.emitMessage({ type: "queued" });
     dom.elements.get("#queued-leave-button")?.click();
     dom.elements.get("#queued-leave-button")?.click();
@@ -1949,7 +2410,7 @@ describe("createChatClient", () => {
     );
 
     dom.elements.get("#reenter-button")?.click();
-    dom.elements.get("#dev-enter-button")?.click();
+    dom.elements.get("#enter-button")?.click();
     sockets[1]?.emitMessage({ type: "matched", durationMs: 300_000 });
     if (sockets[1]) {
       sockets[1].throwOnSend = true;
@@ -1961,7 +2422,7 @@ describe("createChatClient", () => {
     );
 
     dom.elements.get("#reenter-button")?.click();
-    dom.elements.get("#dev-enter-button")?.click();
+    dom.elements.get("#enter-button")?.click();
     sockets[2]?.emitMessage({ type: "matched", durationMs: 300_000 });
     sockets[2]?.emitClose();
     expect(client.getPhase()).toBe("ENDED");
@@ -1971,7 +2432,7 @@ describe("createChatClient", () => {
     expect(sockets).toHaveLength(3);
 
     dom.elements.get("#reenter-button")?.click();
-    dom.elements.get("#dev-enter-button")?.click();
+    dom.elements.get("#enter-button")?.click();
     sockets[3]?.emitMessage({ type: "matched", durationMs: 300_000 });
     client.blockByOtherTab();
     expect(client.getPhase()).toBe("MULTI_TAB");
@@ -2062,7 +2523,7 @@ describe("createChatClient", () => {
       clearTimeoutFn,
     });
 
-    dom.elements.get("#dev-enter-button")?.click();
+    dom.elements.get("#enter-button")?.click();
     sockets[0]?.emitMessage({ type: "queued" });
     sockets[0]?.emitMessage({
       type: "matched",
@@ -2170,7 +2631,7 @@ describe("createChatClient", () => {
     expect(chatTopic.hidden).toBe(true);
     expect(chatTopicText.textContent).toBe("");
     dom.elements.get("#reenter-button")?.click();
-    dom.elements.get("#dev-enter-button")?.click();
+    dom.elements.get("#enter-button")?.click();
     sockets[1]?.emitMessage({ type: "queued" });
     sockets[1]?.emitMessage({ type: "matched", durationMs: 300_000 });
     expect(chatTopic.hidden).toBe(true);
@@ -2251,7 +2712,7 @@ describe("createChatClient", () => {
       windowTarget,
     });
 
-    dom.elements.get("#dev-enter-button")?.click();
+    dom.elements.get("#enter-button")?.click();
     sockets[0]?.emitMessage({ type: "queued" });
     sockets[0]?.emitMessage({ type: "matched", durationMs: 300_000 });
 

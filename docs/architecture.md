@@ -6,7 +6,7 @@
 
 `yoru5` は広告なし・維持費ゼロ・完全非永続を前提としています。この方針が3つの技術選定を直接決めています。
 
-- **静的配信の分離。** `wrangler.jsonc` の `assets.directory` に `./public` を指定し、HTML・CSS・JS は Workers Static Assets から返却します。営業時間外のアクセスや画面表示で Worker と Durable Object を起動しない設計です。
+- **静的配信の分離。** `wrangler.jsonc` の `assets.directory` に `./public` を指定し、HTML・CSS・JS は Workers Static Assets から返却します。営業時間外のアクセスや画面表示で Worker と Durable Object を起動しない設計です。あわせて `public/_headers` でセキュリティヘッダー (`CSP`、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`) を付与し、`public/robots.txt` も静的に配信します。
 - **単一 Durable Object と完全オンメモリ状態。** 全ユーザーを単一の `ChatRoom` インスタンス (`env.CHAT_ROOM.idFromName("global")`) に集約し、接続一覧と待機列をメモリ上の `Map` と配列だけで保持します。D1、KV、R2 のような永続化ストレージは使いません。
 - **通常の WebSocket API を採用。** Hibernation API を使わず、`WebSocketPair` と `server.accept()`、および `setInterval` と `setTimeout` でライフサイクルを管理します。対象が毎日23:00から24:00 (JST) の1時間に限定されており、常駐タイマーの単純さを優先しています。
 
@@ -26,11 +26,11 @@ Worker エントリ (src/index.ts の handleWorkerRequest)
   │ 4. パス (/ws)・メソッド (GET)・Upgrade ヘッダー検証
   │ 5. Origin 一致検証 (不一致は 403)
   │ 6. 受付時間 23:00-23:55 JST 検証 (時間外は 403)
-  │ 7. Turnstile Siteverify 検証 (失敗は 403)
+  │ 7. Turnstile Siteverify 検証 + 受付時間再検証 (失敗・時間外は 403)
   │ 8. idFromName("global") へ転送
   ▼
 Durable Object (src/chat-room.ts の ChatRoom)
-  │ 9. 同時接続上限 MAX_CONNECTIONS 確認 (超過は 503)
+  │ 9. 受付時間 23:00-23:55 JST 再検証 (時間外は 403) + 同時接続上限 MAX_CONNECTIONS 確認 (超過は 503)
   │ 10. queued 送信 → 待機列 (queue) へ登録 → 2名揃えば matched 送信
   │ 11. message 受信時にコンテンツ検査と連投制限を実行し、相手へ配信
   └ 12. タイムアウト・退出・違反・閉店時刻で双方を終了しソケットを閉じる
@@ -38,7 +38,7 @@ Durable Object (src/chat-room.ts の ChatRoom)
 
 ### Worker エントリの防御設計
 
-`src/index.ts` の `handleWorkerRequest` は、コストが低い検査から順に実行して早期リターンします。具体的にはパス・HTTPメソッド・`Upgrade` ヘッダー・`Origin`・JST 受付時間の順に弾き、すべて通ったリクエストだけ Turnstile Siteverify への外部 `fetch` と Durable Object 呼び出しへ進めます。これにより、営業時間外や不正なオリジンからのリクエストで外部通信と DO 起動を防ぎます。
+`src/index.ts` の `handleWorkerRequest` は、コストが低い検査から順に実行して早期リターンします。具体的にはパス・HTTPメソッド・`Upgrade` ヘッダー・`Origin`・JST 受付時間の順に弾き、すべて通ったリクエストだけ Turnstile Siteverify への外部 `fetch` と Durable Object 呼び出しへ進めます。これにより、営業時間外や不正なオリジンからのリクエストで外部通信と DO 起動を防ぎます。さらに Turnstile 検証完了後と `ChatRoom.fetch()` の入り口でも 23:00-23:55 (JST) の受付時間を再検証し、検証中に 23:55 の境界を越えた接続も `403` で拒否します。
 
 ### ChatRoom の状態管理とタイマー
 
@@ -70,7 +70,7 @@ Durable Object (src/chat-room.ts の ChatRoom)
 
 ## テスト設計
 
-`pnpm test` は Miniflare や Wrangler のランタイムを起動せず、Node.js 上の Vitest だけで全160テストを実行します。これを成立させているのが、各エントリポイントの依存性注入です。
+`pnpm test` は Miniflare や Wrangler のランタイムを起動せず、Node.js 上の Vitest だけで全181テストを実行します。これを成立させているのが、各エントリポイントの依存性注入です。
 
 - `handleWorkerRequest` は `WorkerEntryDeps` (`now`, `fetchFn`) を受け取り、時刻と Turnstile 検証を差し替えます。
 - `ChatRoom` コンストラクタは `ChatRoomDeps` (`createSocketPair`, `createId`, `now`) を受け取り、テスト側が `FakeChatSocket` と `vi.useFakeTimers()` でソケット切断や300秒・23:55・24:00タイマーを決定的に検証します。
@@ -81,6 +81,6 @@ Durable Object (src/chat-room.ts の ChatRoom)
 コードを読むときに誤解しやすい仕様上の細部をまとめます。
 
 - **バイパス設定はサーバーとクライアントの2箇所にある。** サーバー側の `.dev.vars` (`DEV_BYPASS_HOURS=true`, `DEV_BYPASS_TURNSTILE=true`) だけでは、営業時間外にブラウザが `CLOSED` 画面を出して接続しません。ローカル検証では URL に `?dev_bypass=1` を付け、`localhost` または `127.0.0.1` で開きます。
-- **`public/index.html` の `data-sitekey` は空文字が初期値。** `#turnstile-container` の `data-sitekey=""` が空のままでは、通常モードで `ensureTurnstile()` が早期リターンして Turnstile ウィジェットを描画しません。さらに `test/frontend-helpers.test.ts` が `data-sitekey=""` を契約テストで検証しています。本番サイトキーを組み込む場合はテストとの整合も確認してください。
+- **`public/index.html` の `data-sitekey` は空文字が初期値。** `#turnstile-container` の `data-sitekey=""` が空のままでは、通常モードで `ensureTurnstile()` が早期リターンし、「入室する」ボタンも無効化されます。`test/frontend-helpers.test.ts` は `data-sitekey=` 属性の存在のみを検証するため、本番サイトキーを設定してもテストは通ります。また `.github/workflows/deploy.yml` が本番デプロイ前に空文字の `data-sitekey` を拒否します。
 - **ログと個人情報の出力禁止。** デバッグ時でも `console.log` に IP アドレスやチャット本文を残してコミットしないでください。リポジトリの公開自体が非永続性の証明になっています。
 - **時刻ロジックはサーバーとクライアントに両方ある。** `src/time.ts` と `public/app.js` の両方に `isEntryOpen` があります。営業時間の境界条件を変更する場合は両方と、`test/frontend-helpers.test.ts` 内の整合テストを合わせて確認してください。

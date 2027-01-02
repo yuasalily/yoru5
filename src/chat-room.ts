@@ -13,7 +13,7 @@ import {
   type ServerMessage,
   serializeServerMessage,
 } from "./protocol";
-import { msUntilClose, msUntilLastOrder } from "./time";
+import { isEntryOpen, msUntilClose, msUntilLastOrder } from "./time";
 import { pickRandomTopic } from "./topics";
 
 export const CHAT_DURATION_MS = 300_000;
@@ -124,13 +124,17 @@ export class ChatRoom implements DurableObject {
       });
     }
 
+    const nowMs = this.now();
+    if (!this.bypassHours && !isEntryOpen(nowMs)) {
+      return new Response("Forbidden", { status: 403 });
+    }
+
     if (this.sessions.size >= getMaxConnections(this.env)) {
       return new Response("Service Unavailable", { status: 503 });
     }
 
     const { server, response } = this.createSocketPair();
     const id = this.createId();
-    const nowMs = this.now();
 
     server.accept();
     server.addEventListener("message", (event) => {

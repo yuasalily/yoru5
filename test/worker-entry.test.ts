@@ -91,9 +91,9 @@ function createWsRequest(options?: {
   );
 }
 
-function createSuccessFetch() {
+function createSuccessFetch(hostname = "yoru5.example") {
   return vi.fn<FetchLike>(async () => {
-    return new Response(JSON.stringify({ success: true }), {
+    return new Response(JSON.stringify({ success: true, hostname }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
@@ -103,12 +103,13 @@ function createSuccessFetch() {
 const OPEN_TIME_MS = jst("2026-06-15T23:10:00.000");
 
 describe("verifyTurnstileToken", () => {
-  it("posts secret and response only and returns true on success", async () => {
+  it("posts secret and response only and returns true on success with matching hostname", async () => {
     const fetchFn = createSuccessFetch();
 
     const result = await verifyTurnstileToken({
       secret: "secret-value",
       token: "token-value",
+      expectedHostname: "yoru5.example",
       fetchFn,
     });
 
@@ -132,12 +133,62 @@ describe("verifyTurnstileToken", () => {
     expect(Array.from(params.keys())).toEqual(["secret", "response"]);
   });
 
-  it("rejects empty or whitespace secret or token without fetching", async () => {
+  it("matches hostname case-insensitively", async () => {
+    const fetchFn = createSuccessFetch("YORU5.Example");
+
+    const result = await verifyTurnstileToken({
+      secret: "secret-value",
+      token: "token-value",
+      expectedHostname: "yoru5.example",
+      fetchFn,
+    });
+
+    expect(result).toBe(true);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    const upperExpectedFetch = createSuccessFetch("yoru5.example");
+    expect(
+      await verifyTurnstileToken({
+        secret: "secret-value",
+        token: "token-value",
+        expectedHostname: "YORU5.EXAMPLE",
+        fetchFn: upperExpectedFetch,
+      }),
+    ).toBe(true);
+  });
+
+  it("rejects empty or whitespace secret, token, or expectedHostname without fetching", async () => {
     const cases = [
-      { secret: "", token: "valid-token" },
-      { secret: "   ", token: "valid-token" },
-      { secret: "valid-secret", token: "" },
-      { secret: "valid-secret", token: " \t\n " },
+      {
+        secret: "",
+        token: "valid-token",
+        expectedHostname: "yoru5.example",
+      },
+      {
+        secret: "   ",
+        token: "valid-token",
+        expectedHostname: "yoru5.example",
+      },
+      {
+        secret: "valid-secret",
+        token: "",
+        expectedHostname: "yoru5.example",
+      },
+      {
+        secret: "valid-secret",
+        token: " \t\n ",
+        expectedHostname: "yoru5.example",
+      },
+      {
+        secret: "valid-secret",
+        token: "valid-token",
+        expectedHostname: "",
+      },
+      {
+        secret: "valid-secret",
+        token: "valid-token",
+        expectedHostname: " \t\n ",
+      },
     ];
 
     for (const input of cases) {
@@ -148,11 +199,18 @@ describe("verifyTurnstileToken", () => {
     }
   });
 
-  it("returns false for non-true success payloads", async () => {
+  it("returns false for non-true success payloads or invalid/mismatched hostnames", async () => {
     const payloads: unknown[] = [
-      { success: false },
-      { success: "true" },
-      { success: 1 },
+      { success: false, hostname: "yoru5.example" },
+      { success: "true", hostname: "yoru5.example" },
+      { success: 1, hostname: "yoru5.example" },
+      { success: true },
+      { success: true, hostname: "" },
+      { success: true, hostname: "   " },
+      { success: true, hostname: null },
+      { success: true, hostname: 123 },
+      { success: true, hostname: "other.example" },
+      { success: true, hostname: "sub.yoru5.example" },
       {},
       null,
       true,
@@ -170,6 +228,7 @@ describe("verifyTurnstileToken", () => {
       const result = await verifyTurnstileToken({
         secret: "secret",
         token: "token",
+        expectedHostname: "yoru5.example",
         fetchFn,
       });
       expect(result).toBe(false);
@@ -178,12 +237,16 @@ describe("verifyTurnstileToken", () => {
 
   it("returns false on HTTP error, invalid JSON, or network error", async () => {
     const httpErrorFetch = vi.fn<FetchLike>(async () => {
-      return new Response(JSON.stringify({ success: true }), { status: 500 });
+      return new Response(
+        JSON.stringify({ success: true, hostname: "yoru5.example" }),
+        { status: 500 },
+      );
     });
     expect(
       await verifyTurnstileToken({
         secret: "secret",
         token: "token",
+        expectedHostname: "yoru5.example",
         fetchFn: httpErrorFetch,
       }),
     ).toBe(false);
@@ -195,6 +258,7 @@ describe("verifyTurnstileToken", () => {
       await verifyTurnstileToken({
         secret: "secret",
         token: "token",
+        expectedHostname: "yoru5.example",
         fetchFn: invalidJsonFetch,
       }),
     ).toBe(false);
@@ -206,6 +270,7 @@ describe("verifyTurnstileToken", () => {
       await verifyTurnstileToken({
         secret: "secret",
         token: "token",
+        expectedHostname: "yoru5.example",
         fetchFn: networkErrorFetch,
       }),
     ).toBe(false);
@@ -423,13 +488,16 @@ describe("handleWorkerRequest", () => {
     }
   });
 
-  it("returns 403 without calling DO on Turnstile failure", async () => {
+  it("returns 403 without calling DO on Turnstile failure or hostname mismatch", async () => {
     const { env, chatRoom } = createEnv();
     const fetchFn = vi.fn<FetchLike>(async () => {
-      return new Response(JSON.stringify({ success: false }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      return new Response(
+        JSON.stringify({ success: false, hostname: "yoru5.example" }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
     });
 
     const response = await handleWorkerRequest(createWsRequest(), env, {
@@ -441,6 +509,49 @@ describe("handleWorkerRequest", () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(chatRoom.idFromName).not.toHaveBeenCalled();
     expect(chatRoom.get).not.toHaveBeenCalled();
+
+    const mismatchEnv = createEnv();
+    const mismatchFetch = createSuccessFetch("other.example");
+    const mismatchResponse = await handleWorkerRequest(
+      createWsRequest(),
+      mismatchEnv.env,
+      {
+        now: () => OPEN_TIME_MS,
+        fetchFn: mismatchFetch,
+      },
+    );
+
+    expect(mismatchResponse.status).toBe(403);
+    expect(mismatchFetch).toHaveBeenCalledTimes(1);
+    expect(mismatchEnv.chatRoom.idFromName).not.toHaveBeenCalled();
+    expect(mismatchEnv.chatRoom.get).not.toHaveBeenCalled();
+    expect(mismatchEnv.chatRoom.stubFetch).not.toHaveBeenCalled();
+  });
+
+  it("returns 403 without calling DO when 23:55:00 JST passes during Turnstile verification", async () => {
+    const { env, chatRoom } = createEnv();
+    let currentTimeMs = jst("2026-06-15T23:54:59.950");
+    const fetchFn = vi.fn<FetchLike>(async () => {
+      currentTimeMs = jst("2026-06-15T23:55:00.050");
+      return new Response(
+        JSON.stringify({ success: true, hostname: "yoru5.example" }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    });
+
+    const response = await handleWorkerRequest(createWsRequest(), env, {
+      now: () => currentTimeMs,
+      fetchFn,
+    });
+
+    expect(response.status).toBe(403);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(chatRoom.idFromName).not.toHaveBeenCalled();
+    expect(chatRoom.get).not.toHaveBeenCalled();
+    expect(chatRoom.stubFetch).not.toHaveBeenCalled();
   });
 
   it("skips Turnstile only when DEV_BYPASS_TURNSTILE is 'true'", async () => {

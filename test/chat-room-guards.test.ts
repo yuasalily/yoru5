@@ -432,29 +432,84 @@ describe("ChatRoom timers and moderation guards", () => {
       });
     });
 
-    it("closes CHATTING sessions with CLOSED at 24:00 JST and stops all timers", () => {
-      vi.setSystemTime(Date.parse("2026-01-01T23:58:00+09:00"));
+    it("rejects connections outside 23:00-23:55 JST with 403 when DEV_BYPASS_HOURS is unset", async () => {
+      const closedTimes = [
+        Date.parse("2026-01-01T22:59:59.999+09:00"),
+        Date.parse("2026-01-01T23:55:00.000+09:00"),
+        Date.parse("2026-01-01T23:58:00.000+09:00"),
+      ];
+
+      for (const closedAt of closedTimes) {
+        vi.setSystemTime(closedAt);
+        const { connect, sockets } = createGuardHarness({});
+
+        const { response, socket } = connect();
+
+        expect(response.status).toBe(403);
+        expect(await response.text()).toBe("Forbidden");
+        expect(socket).toBeUndefined();
+        expect(sockets).toHaveLength(0);
+        expect(vi.getTimerCount()).toBe(0);
+      }
+    });
+
+    it("allows connections outside 23:00-23:55 JST when DEV_BYPASS_HOURS is true", () => {
+      const closedTimes = [
+        Date.parse("2026-01-01T22:59:59.999+09:00"),
+        Date.parse("2026-01-01T23:55:00.000+09:00"),
+        Date.parse("2026-01-01T23:58:00.000+09:00"),
+      ];
+
+      for (const closedAt of closedTimes) {
+        vi.setSystemTime(closedAt);
+        const { connect, sockets } = createGuardHarness({
+          DEV_BYPASS_HOURS: "true",
+        });
+
+        const { response, socket } = connect();
+
+        expect(response.status).toBe(200);
+        expect(socket).toBeDefined();
+        expect(sockets).toHaveLength(1);
+        expect(socket?.sentMessages).toEqual([{ type: "queued" }]);
+
+        socket?.emitClose();
+        expect(vi.getTimerCount()).toBe(0);
+      }
+    });
+
+    it("closes CHATTING sessions with CLOSED at 24:00 JST before match timeout and stops all timers", () => {
+      vi.setSystemTime(Date.parse("2026-01-01T23:54:00+09:00"));
       const { connectSocket } = createGuardHarness({});
 
       const alice = connectSocket();
       const bob = connectSocket();
 
-      advanceWithKeepalive(119_000, [alice, bob]);
+      advanceWithKeepalive(120_000, [alice, bob]);
       expect(alice.closeCalls).toBe(0);
       expect(bob.closeCalls).toBe(0);
 
+      vi.setSystemTime(Date.parse("2026-01-01T23:54:00+09:00"));
+      const charlie = connectSocket();
+      const dave = connectSocket();
+      sendJson(alice, { type: "leave" });
+
+      advanceWithKeepalive(239_000, [charlie, dave]);
+      expect(charlie.closeCalls).toBe(0);
+      expect(dave.closeCalls).toBe(0);
+
       vi.advanceTimersByTime(1_000);
 
-      expect(alice.sentMessages.at(-1)).toEqual({
+      expect(charlie.sentMessages.at(-1)).toEqual({
         type: "disconnected",
         reason: "CLOSED",
       });
-      expect(bob.sentMessages.at(-1)).toEqual({
+      expect(dave.sentMessages.at(-1)).toEqual({
         type: "disconnected",
         reason: "CLOSED",
       });
-      expect(alice.closeCalls).toBe(1);
-      expect(bob.closeCalls).toBe(1);
+      expect(charlie.closeCalls).toBe(1);
+      expect(dave.closeCalls).toBe(1);
       expect(vi.getTimerCount()).toBe(0);
     });
 

@@ -49,9 +49,13 @@ export async function handleWorkerRequest(
     const verified = await verifyTurnstileToken({
       secret: env.TURNSTILE_SECRET_KEY ?? "",
       token: url.searchParams.get("token")?.trim() ?? "",
+      expectedHostname: url.hostname,
       fetchFn: deps?.fetchFn,
     });
     if (!verified) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    if (!isBypassEnabled(env.DEV_BYPASS_HOURS) && !isEntryOpen(now())) {
       return new Response("Forbidden", { status: 403 });
     }
   }

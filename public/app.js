@@ -491,7 +491,7 @@ export function createAppShell(root, deps = {}) {
   const sections = Array.from(root.querySelectorAll("[data-screen]"));
   const chatCardEl = root.querySelector('[data-screen="CHATTING"]');
   const turnstileContainer = root.querySelector("#turnstile-container");
-  const devEnterButton = root.querySelector("#dev-enter-button");
+  const enterButton = root.querySelector("#enter-button");
   const connectionErrorEl = root.querySelector("#connection-error");
   const countdownEl = root.querySelector("#countdown");
   const countdownBarEl = root.querySelector("#countdown-bar");
@@ -504,12 +504,18 @@ export function createAppShell(root, deps = {}) {
   const reloadButton = root.querySelector("#reload-button");
   const reenterButton = root.querySelector("#reenter-button");
 
+  const getSiteKey = () => (turnstileContainer?.dataset?.sitekey ?? "").trim();
+
   const devBypass = isDevBypassEnabled(locationLike);
   if (turnstileContainer) {
     turnstileContainer.hidden = devBypass;
   }
-  if (devEnterButton) {
-    devEnterButton.hidden = !devBypass;
+  if (enterButton) {
+    enterButton.hidden = false;
+    enterButton.textContent = devBypass
+      ? "入室する（ローカル開発モード）"
+      : "入室する";
+    enterButton.disabled = !devBypass && getSiteKey().length === 0;
   }
 
   let currentScreen = "CLOSED";
@@ -675,11 +681,11 @@ export function createAppShell(root, deps = {}) {
     }
   };
 
-  const setDevEnterDisabled = (disabled) => {
-    if (!devEnterButton) {
+  const setEnterDisabled = (disabled) => {
+    if (!enterButton) {
       return;
     }
-    devEnterButton.disabled = Boolean(disabled);
+    enterButton.disabled = Boolean(disabled);
   };
 
   const handleReloadClick = () => {
@@ -722,8 +728,8 @@ export function createAppShell(root, deps = {}) {
     clearMessages,
     setSystemNotice,
     setCharCount,
-    setDevEnterDisabled,
-    getSiteKey: () => (turnstileContainer?.dataset?.sitekey ?? "").trim(),
+    setEnterDisabled,
+    getSiteKey,
     isDevBypass: () => devBypass,
     destroy: () => {
       reloadButton?.removeEventListener("click", handleReloadClick);
@@ -827,7 +833,7 @@ export function createChatClient(options) {
     loadTurnstile ?? (() => loadBrowserTurnstile(documentTarget, windowTarget));
 
   const turnstileContainer = root.querySelector("#turnstile-container");
-  const devEnterButton = root.querySelector("#dev-enter-button");
+  const enterButton = root.querySelector("#enter-button");
   const queuedLeaveButton = root.querySelector("#queued-leave-button");
   const chatLeaveButton = root.querySelector("#chat-leave-button");
   const chatForm = root.querySelector("#chat-form");
@@ -849,6 +855,8 @@ export function createChatClient(options) {
   let keyboardOpen = false;
   let turnstileApi = null;
   let turnstileWidgetId = null;
+  let turnstileState = "unmounted";
+  let pendingExecute = false;
   let turnstileMountSeq = 0;
   let destroyed = false;
 
@@ -994,28 +1002,53 @@ export function createChatClient(options) {
     }
   };
 
-  const resetTurnstileWidget = () => {
-    if (
+  const hasMountedTurnstile = () =>
+    Boolean(
       turnstileApi &&
-      turnstileWidgetId !== null &&
-      turnstileWidgetId !== undefined &&
-      typeof turnstileApi.reset === "function"
-    ) {
-      turnstileApi.reset(turnstileWidgetId);
-    }
-  };
+        turnstileWidgetId !== null &&
+        turnstileWidgetId !== undefined,
+    );
+
+  const isEnterDisabledByConfig = () =>
+    !shell.isDevBypass() && shell.getSiteKey().length === 0;
 
   const removeTurnstileWidget = () => {
     turnstileMountSeq += 1;
-    if (
-      turnstileApi &&
-      turnstileWidgetId !== null &&
-      turnstileWidgetId !== undefined &&
-      typeof turnstileApi.remove === "function"
-    ) {
-      turnstileApi.remove(turnstileWidgetId);
+    pendingExecute = false;
+    if (hasMountedTurnstile() && typeof turnstileApi.remove === "function") {
+      try {
+        turnstileApi.remove(turnstileWidgetId);
+      } catch {}
     }
     turnstileWidgetId = null;
+    turnstileState = "unmounted";
+  };
+
+  const resetTurnstileWidget = () => {
+    if (!hasMountedTurnstile() || turnstileState !== "used") {
+      return;
+    }
+    if (typeof turnstileApi.reset !== "function") {
+      removeTurnstileWidget();
+      return;
+    }
+    try {
+      turnstileApi.reset(turnstileWidgetId);
+      turnstileState = "ready";
+    } catch {
+      removeTurnstileWidget();
+    }
+  };
+
+  const failVerifying = () => {
+    pendingExecute = false;
+    turnstileState = hasMountedTurnstile() ? "used" : "unmounted";
+    if (phase === "VERIFYING") {
+      phase = "IDLE";
+      resetTurnstileWidget();
+      shell.setEnterDisabled(false);
+      shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
+    }
   };
 
   const failConnecting = () => {
@@ -1024,9 +1057,13 @@ export function createChatClient(options) {
     }
     cleanupSession();
     phase = "IDLE";
+    pendingExecute = false;
+    if (hasMountedTurnstile()) {
+      turnstileState = "used";
+      resetTurnstileWidget();
+    }
     shell.setScreen("IDLE");
-    shell.setDevEnterDisabled(false);
-    resetTurnstileWidget();
+    shell.setEnterDisabled(false);
     shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
   };
 
@@ -1137,19 +1174,27 @@ export function createChatClient(options) {
   };
 
   const connect = (token) => {
-    if (destroyed || phase !== "IDLE") {
+    const allowedPhase = shell.isDevBypass() ? "IDLE" : "VERIFYING";
+    if (destroyed || phase !== allowedPhase) {
       return;
     }
     const wsUrl = buildWebSocketUrl(location, token);
     if (!wsUrl) {
+      pendingExecute = false;
+      phase = "IDLE";
+      if (hasMountedTurnstile()) {
+        turnstileState = "used";
+        resetTurnstileWidget();
+      }
+      shell.setEnterDisabled(false);
       shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
-      resetTurnstileWidget();
       return;
     }
 
     phase = "CONNECTING";
+    pendingExecute = false;
     leaveRequested = false;
-    shell.setDevEnterDisabled(true);
+    shell.setEnterDisabled(true);
     shell.setConnectionError("");
 
     let nextSocket;
@@ -1201,26 +1246,49 @@ export function createChatClient(options) {
     nextSocket.addEventListener("close", onClose);
   };
 
+  const executeTurnstileWidget = () => {
+    if (!hasMountedTurnstile() || turnstileState !== "ready") {
+      failVerifying();
+      return;
+    }
+    turnstileState = "used";
+    try {
+      turnstileApi.execute(turnstileWidgetId);
+    } catch {
+      failVerifying();
+    }
+  };
+
   const ensureTurnstile = () => {
-    if (destroyed || phase !== "IDLE" || shell.isDevBypass()) {
+    if (
+      destroyed ||
+      (phase !== "IDLE" && phase !== "VERIFYING") ||
+      shell.isDevBypass()
+    ) {
       return;
     }
     if (!turnstileContainer) {
+      if (phase === "VERIFYING") {
+        failVerifying();
+      }
       return;
     }
     const sitekey = shell.getSiteKey();
     if (sitekey.length === 0) {
+      if (phase === "VERIFYING") {
+        failVerifying();
+      }
       return;
     }
     if (
-      turnstileApi &&
-      turnstileWidgetId !== null &&
-      turnstileWidgetId !== undefined
+      turnstileState === "loading" ||
+      turnstileState === "ready" ||
+      turnstileState === "used"
     ) {
-      resetTurnstileWidget();
       return;
     }
 
+    turnstileState = "loading";
     const seq = ++turnstileMountSeq;
     let loadPromise;
     try {
@@ -1234,43 +1302,75 @@ export function createChatClient(options) {
         if (
           destroyed ||
           seq !== turnstileMountSeq ||
-          phase !== "IDLE" ||
+          (phase !== "IDLE" && phase !== "VERIFYING") ||
           shell.isDevBypass()
         ) {
           return;
         }
         if (!api || typeof api.render !== "function") {
-          shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
+          turnstileState = "unmounted";
+          pendingExecute = false;
+          if (phase === "VERIFYING") {
+            failVerifying();
+          } else {
+            shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
+          }
           return;
         }
+        const handleTurnstileFailure = () => {
+          if (destroyed || seq !== turnstileMountSeq || phase !== "VERIFYING") {
+            return;
+          }
+          failVerifying();
+        };
         turnstileApi = api;
-        turnstileWidgetId = api.render(turnstileContainer, {
+        const widgetId = api.render(turnstileContainer, {
           sitekey,
+          theme: "dark",
+          execution: "execute",
           callback: (token) => {
-            if (destroyed || phase !== "IDLE") {
+            if (
+              destroyed ||
+              seq !== turnstileMountSeq ||
+              phase !== "VERIFYING"
+            ) {
               return;
             }
             connect(token);
           },
-          "error-callback": () => {
-            if (destroyed || phase !== "IDLE") {
-              return;
-            }
-            shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
-          },
-          "expired-callback": () => {
-            if (destroyed) {
-              return;
-            }
-            resetTurnstileWidget();
-          },
+          "error-callback": handleTurnstileFailure,
+          "expired-callback": handleTurnstileFailure,
+          "timeout-callback": handleTurnstileFailure,
         });
+        if (widgetId === null || widgetId === undefined) {
+          throw new Error("Turnstile render failed");
+        }
+        turnstileWidgetId = widgetId;
+        turnstileState = "ready";
+
+        if (pendingExecute && phase === "VERIFYING") {
+          pendingExecute = false;
+          executeTurnstileWidget();
+        } else {
+          pendingExecute = false;
+        }
       })
       .catch(() => {
-        if (destroyed || seq !== turnstileMountSeq || phase !== "IDLE") {
+        if (
+          destroyed ||
+          seq !== turnstileMountSeq ||
+          (phase !== "IDLE" && phase !== "VERIFYING")
+        ) {
           return;
         }
-        shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
+        turnstileWidgetId = null;
+        turnstileState = "unmounted";
+        pendingExecute = false;
+        if (phase === "VERIFYING") {
+          failVerifying();
+        } else {
+          shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
+        }
       });
   };
 
@@ -1320,10 +1420,32 @@ export function createChatClient(options) {
     }
   };
 
-  const handleDevEnterClick = () => {
-    if (shell.isDevBypass() && phase === "IDLE") {
-      connect("");
+  const handleEnterClick = () => {
+    if (destroyed || phase !== "IDLE") {
+      return;
     }
+    if (shell.isDevBypass()) {
+      connect("");
+      return;
+    }
+    if (shell.getSiteKey().length === 0) {
+      return;
+    }
+
+    if (turnstileState === "used") {
+      resetTurnstileWidget();
+    }
+
+    phase = "VERIFYING";
+    shell.setEnterDisabled(true);
+    shell.setConnectionError("");
+
+    if (turnstileState === "ready") {
+      executeTurnstileWidget();
+      return;
+    }
+    pendingExecute = true;
+    ensureTurnstile();
   };
 
   const handleLeaveClick = () => {
@@ -1393,16 +1515,21 @@ export function createChatClient(options) {
     shell.setSystemNotice("");
     shell.setConnectionError("");
     shell.setCountdown(DEFAULT_CHAT_DURATION_MS, DEFAULT_CHAT_DURATION_MS);
-    shell.setDevEnterDisabled(false);
+    shell.setEnterDisabled(isEnterDisabledByConfig());
     if (messageInput) {
       messageInput.value = "";
     }
     shell.setCharCount?.(0);
     shell.setTopic?.("");
     isComposing = false;
+    pendingExecute = false;
     phase = nextScreen;
     if (nextScreen === "IDLE") {
-      ensureTurnstile();
+      if (turnstileState === "used") {
+        resetTurnstileWidget();
+      } else if (turnstileState === "unmounted") {
+        ensureTurnstile();
+      }
     } else {
       removeTurnstileWidget();
     }
@@ -1412,6 +1539,7 @@ export function createChatClient(options) {
     if (destroyed) {
       return;
     }
+    pendingExecute = false;
     cleanupSession();
     removeTurnstileWidget();
     phase = "MULTI_TAB";
@@ -1423,9 +1551,10 @@ export function createChatClient(options) {
       return;
     }
     destroyed = true;
+    pendingExecute = false;
     cleanupSession();
     removeTurnstileWidget();
-    devEnterButton?.removeEventListener("click", handleDevEnterClick);
+    enterButton?.removeEventListener("click", handleEnterClick);
     queuedLeaveButton?.removeEventListener("click", handleLeaveClick);
     chatLeaveButton?.removeEventListener("click", handleLeaveClick);
     chatForm?.removeEventListener("submit", handleFormSubmit);
@@ -1449,7 +1578,7 @@ export function createChatClient(options) {
     );
   };
 
-  devEnterButton?.addEventListener("click", handleDevEnterClick);
+  enterButton?.addEventListener("click", handleEnterClick);
   queuedLeaveButton?.addEventListener("click", handleLeaveClick);
   chatLeaveButton?.addEventListener("click", handleLeaveClick);
   chatForm?.addEventListener("submit", handleFormSubmit);
@@ -1540,13 +1669,20 @@ export function initBrowserApp() {
     tabGuard?.close();
     chatClient.destroy();
   };
+  const handlePageShow = (event) => {
+    if (event?.persisted) {
+      window.location.reload();
+    }
+  };
   window.addEventListener("pagehide", handlePageHide, { once: true });
+  window.addEventListener("pageshow", handlePageShow);
 
   return {
     shell,
     chatClient,
     destroy: () => {
       window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("pageshow", handlePageShow);
       tabGuard?.close();
       chatClient.destroy();
       shell.destroy();
