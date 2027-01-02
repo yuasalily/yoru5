@@ -5,6 +5,7 @@ import {
   CONNECTION_ERROR_MESSAGE,
   COUNTDOWN_TICK_MS,
   checkClientRateLimit,
+  computeViewportLayout,
   createAppShell,
   createChatClient,
   createTabGuard,
@@ -19,6 +20,7 @@ import {
   getRateLimitRetryDelayMs,
   isDevBypassEnabled,
   isEntryOpen,
+  KEYBOARD_OPEN_THRESHOLD_PX,
   MATCHED_DOCUMENT_TITLE,
   MAX_MESSAGE_LENGTH,
   PING_INTERVAL_MS,
@@ -308,8 +310,22 @@ function createFakeAppDom(sitekey = "") {
     (section) => section.dataset.screen === "CHATTING",
   );
 
+  const rootCssProps = new Map<string, string>();
+
   const root = {
-    dataset: { currentScreen: "CLOSED" } as Record<string, string>,
+    dataset: {
+      currentScreen: "CLOSED",
+      keyboardOpen: "false",
+    } as Record<string, string>,
+    style: {
+      setProperty: (name: string, value: string) => {
+        rootCssProps.set(name, value);
+      },
+      removeProperty: (name: string) => {
+        rootCssProps.delete(name);
+      },
+      getPropertyValue: (name: string) => rootCssProps.get(name) ?? "",
+    },
     ownerDocument,
     querySelectorAll: (selector: string) =>
       selector === "[data-screen]" ? sections : [],
@@ -321,7 +337,7 @@ function createFakeAppDom(sitekey = "") {
     },
   };
 
-  return { root, sections, elements, ownerDocument };
+  return { root, rootCssProps, sections, elements, ownerDocument };
 }
 
 class FakeWebSocket {
@@ -1062,6 +1078,9 @@ describe("public/index.html static contract", () => {
     expect(html).not.toMatch(/<link[^>]+href="https?:\/\//i);
 
     expect(html).toContain(`<title>${DEFAULT_DOCUMENT_TITLE}</title>`);
+    expect(html).toContain("viewport-fit=cover");
+    expect(html).toContain("interactive-widget=resizes-content");
+    expect(html).toContain('data-keyboard-open="false"');
     expect(html).toContain(
       '<link rel="icon" type="image/svg+xml" href="/favicon.svg">',
     );
@@ -1342,6 +1361,93 @@ describe("validateOutgoingMessage and checkClientRateLimit", () => {
     expect(getRateLimitRetryDelayMs([1000, 2000, 3000], 4000)).toBe(0);
     expect(getRateLimitRetryDelayMs([1000, 2000, 3000, 4000], 5000)).toBe(6000);
     expect(getRateLimitRetryDelayMs([1000, 2000, 3000, 4000], 11_000)).toBe(0);
+  });
+
+  it("computes mobile viewport height, scroll reset, and keyboard state across iOS Safari and Android Chrome", () => {
+    expect(KEYBOARD_OPEN_THRESHOLD_PX).toBe(120);
+
+    const initial = computeViewportLayout({
+      innerHeight: 800,
+      visualViewportHeight: 800,
+      visualViewportWidth: 390,
+      visualViewportOffsetTop: 0,
+      visualViewportScale: 1,
+      isInputFocused: false,
+    });
+    expect(initial).toEqual({
+      appHeightPx: 800,
+      keyboardOpen: false,
+      shouldResetScroll: false,
+      baselineHeight: 800,
+      baselineWidth: 390,
+    });
+
+    const iosKeyboard = computeViewportLayout({
+      innerHeight: 800,
+      visualViewportHeight: 460,
+      visualViewportWidth: 390,
+      visualViewportOffsetTop: 112,
+      visualViewportScale: 1,
+      baselineHeight: initial.baselineHeight,
+      baselineWidth: initial.baselineWidth,
+      isInputFocused: true,
+    });
+    expect(iosKeyboard).toEqual({
+      appHeightPx: 460,
+      keyboardOpen: true,
+      shouldResetScroll: true,
+      baselineHeight: 800,
+      baselineWidth: 390,
+    });
+
+    const androidKeyboard = computeViewportLayout({
+      innerHeight: 460,
+      visualViewportHeight: 460,
+      visualViewportWidth: 390,
+      visualViewportOffsetTop: 0,
+      visualViewportScale: 1,
+      baselineHeight: initial.baselineHeight,
+      baselineWidth: initial.baselineWidth,
+      isInputFocused: true,
+    });
+    expect(androidKeyboard).toEqual({
+      appHeightPx: 460,
+      keyboardOpen: true,
+      shouldResetScroll: false,
+      baselineHeight: 800,
+      baselineWidth: 390,
+    });
+
+    const rotatedLandscape = computeViewportLayout({
+      innerHeight: 390,
+      visualViewportHeight: 390,
+      visualViewportWidth: 844,
+      visualViewportOffsetTop: 0,
+      visualViewportScale: 1,
+      baselineHeight: initial.baselineHeight,
+      baselineWidth: initial.baselineWidth,
+      isInputFocused: true,
+    });
+    expect(rotatedLandscape.keyboardOpen).toBe(false);
+    expect(rotatedLandscape.baselineHeight).toBe(390);
+
+    const pinchZoomed = computeViewportLayout({
+      innerHeight: 800,
+      visualViewportHeight: 500,
+      visualViewportWidth: 260,
+      visualViewportOffsetTop: 80,
+      visualViewportScale: 1.5,
+      baselineHeight: 800,
+      baselineWidth: 390,
+      isInputFocused: true,
+    });
+    expect(pinchZoomed).toEqual({
+      appHeightPx: null,
+      keyboardOpen: false,
+      shouldResetScroll: false,
+      baselineHeight: 800,
+      baselineWidth: 390,
+    });
   });
 });
 
@@ -2076,5 +2182,115 @@ describe("createChatClient", () => {
 
     client.destroy();
     shell.destroy();
+  });
+
+  it("tracks visualViewport height, keyboard state, scroll reset, and cleanup during CHATTING", () => {
+    const dom = createFakeAppDom("0x4AAAAAA");
+    const sockets: FakeWebSocket[] = [];
+    const vvListeners = new Map<string, Set<() => void>>();
+    const winListeners = new Map<string, Set<() => void>>();
+    const scrollTo = vi.fn();
+
+    const visualViewport = {
+      height: 800,
+      width: 390,
+      offsetTop: 0,
+      scale: 1,
+      addEventListener: (type: string, listener: () => void) => {
+        const set = vvListeners.get(type) ?? new Set();
+        set.add(listener);
+        vvListeners.set(type, set);
+      },
+      removeEventListener: (type: string, listener: () => void) => {
+        vvListeners.get(type)?.delete(listener);
+      },
+      emit: (type: string) => {
+        for (const fn of Array.from(vvListeners.get(type) ?? [])) {
+          fn();
+        }
+      },
+    };
+
+    const windowTarget = {
+      innerHeight: 800,
+      innerWidth: 390,
+      visualViewport,
+      scrollTo,
+      addEventListener: (type: string, listener: () => void) => {
+        const set = winListeners.get(type) ?? new Set();
+        set.add(listener);
+        winListeners.set(type, set);
+      },
+      removeEventListener: (type: string, listener: () => void) => {
+        winListeners.get(type)?.delete(listener);
+      },
+    };
+
+    const location = {
+      protocol: "http:",
+      host: "localhost:8787",
+      hostname: "localhost",
+      search: "?dev_bypass=1",
+    };
+
+    const shell = createAppShell(dom.root, {
+      now: () => jst("2026-06-15T23:10:00.000"),
+      location,
+      reload: vi.fn(),
+    });
+    const client = createChatClient({
+      root: dom.root,
+      shell,
+      location,
+      now: () => jst("2026-06-15T23:10:00.000"),
+      createWebSocket: (url: string) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      windowTarget,
+    });
+
+    dom.elements.get("#dev-enter-button")?.click();
+    sockets[0]?.emitMessage({ type: "queued" });
+    sockets[0]?.emitMessage({ type: "matched", durationMs: 300_000 });
+
+    expect(dom.rootCssProps.get("--app-height")).toBe("800px");
+    expect(dom.root.dataset.keyboardOpen).toBe("false");
+
+    const list = dom.elements.get("#message-list");
+    const input = dom.elements.get("#message-input");
+    if (!list || !input) {
+      throw new Error("Missing message list or input");
+    }
+    shell.appendMessage("partner", "hello");
+    list.scrollTop = 0;
+
+    input.dispatch("focus");
+    visualViewport.height = 460;
+    visualViewport.offsetTop = 96;
+    visualViewport.emit("resize");
+
+    expect(dom.rootCssProps.get("--app-height")).toBe("460px");
+    expect(dom.root.dataset.keyboardOpen).toBe("true");
+    expect(scrollTo).toHaveBeenCalledWith(0, 0);
+    expect(list.scrollTop).toBe(list.scrollHeight);
+
+    visualViewport.height = 800;
+    visualViewport.offsetTop = 0;
+    input.dispatch("blur");
+    visualViewport.emit("resize");
+    expect(dom.rootCssProps.get("--app-height")).toBe("800px");
+    expect(dom.root.dataset.keyboardOpen).toBe("false");
+
+    sockets[0]?.emitMessage({ type: "disconnected", reason: "TIMEOUT" });
+    expect(dom.rootCssProps.has("--app-height")).toBe(false);
+    expect(dom.root.dataset.keyboardOpen).toBe("false");
+
+    client.destroy();
+    shell.destroy();
+    expect(vvListeners.get("resize")?.size ?? 0).toBe(0);
+    expect(vvListeners.get("scroll")?.size ?? 0).toBe(0);
+    expect(winListeners.get("resize")?.size ?? 0).toBe(0);
   });
 });

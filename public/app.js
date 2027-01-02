@@ -17,6 +17,7 @@ export const MAX_MESSAGE_LENGTH = 200;
 export const CHAR_COUNT_THRESHOLD = 180;
 export const RATE_LIMIT_WINDOW_MS = 10_000;
 export const RATE_LIMIT_THRESHOLD = 5;
+export const KEYBOARD_OPEN_THRESHOLD_PX = 120;
 export const TURNSTILE_SCRIPT_URL =
   "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
@@ -271,6 +272,102 @@ export function getRateLimitRetryDelayMs(timestamps, nowMs) {
   return Math.max(1, oldest + RATE_LIMIT_WINDOW_MS - nowMs);
 }
 
+export function computeViewportLayout(options) {
+  const {
+    innerHeight,
+    visualViewportHeight,
+    visualViewportWidth,
+    visualViewportOffsetTop = 0,
+    visualViewportScale = 1,
+    baselineHeight,
+    baselineWidth,
+    isInputFocused = false,
+  } = options ?? {};
+  const prevBaselineHeight =
+    typeof baselineHeight === "number" && Number.isFinite(baselineHeight)
+      ? baselineHeight
+      : null;
+  const prevBaselineWidth =
+    typeof baselineWidth === "number" && Number.isFinite(baselineWidth)
+      ? baselineWidth
+      : null;
+
+  if (
+    typeof visualViewportScale === "number" &&
+    Number.isFinite(visualViewportScale) &&
+    visualViewportScale > 1.01
+  ) {
+    return {
+      appHeightPx: null,
+      keyboardOpen: false,
+      shouldResetScroll: false,
+      baselineHeight: prevBaselineHeight,
+      baselineWidth: prevBaselineWidth,
+    };
+  }
+
+  const currentHeight =
+    typeof visualViewportHeight === "number" &&
+    Number.isFinite(visualViewportHeight) &&
+    visualViewportHeight > 0
+      ? visualViewportHeight
+      : typeof innerHeight === "number" &&
+          Number.isFinite(innerHeight) &&
+          innerHeight > 0
+        ? innerHeight
+        : null;
+
+  if (currentHeight === null) {
+    return {
+      appHeightPx: null,
+      keyboardOpen: false,
+      shouldResetScroll: false,
+      baselineHeight: prevBaselineHeight,
+      baselineWidth: prevBaselineWidth,
+    };
+  }
+
+  const currentWidth =
+    typeof visualViewportWidth === "number" &&
+    Number.isFinite(visualViewportWidth) &&
+    visualViewportWidth > 0
+      ? visualViewportWidth
+      : null;
+
+  const widthChanged =
+    prevBaselineWidth !== null &&
+    currentWidth !== null &&
+    Math.abs(currentWidth - prevBaselineWidth) > 1;
+
+  const nextBaselineHeight =
+    widthChanged || prevBaselineHeight === null
+      ? currentHeight
+      : Math.max(prevBaselineHeight, currentHeight);
+
+  const visualShrink =
+    typeof innerHeight === "number" && Number.isFinite(innerHeight)
+      ? innerHeight - currentHeight
+      : 0;
+  const baselineShrink = nextBaselineHeight - currentHeight;
+
+  const keyboardOpen =
+    visualShrink > KEYBOARD_OPEN_THRESHOLD_PX ||
+    (isInputFocused && baselineShrink > KEYBOARD_OPEN_THRESHOLD_PX);
+
+  const shouldResetScroll =
+    typeof visualViewportOffsetTop === "number" &&
+    Number.isFinite(visualViewportOffsetTop) &&
+    visualViewportOffsetTop > 0;
+
+  return {
+    appHeightPx: Math.round(currentHeight),
+    keyboardOpen,
+    shouldResetScroll,
+    baselineHeight: nextBaselineHeight,
+    baselineWidth: currentWidth ?? prevBaselineWidth,
+  };
+}
+
 export function checkClientRateLimit(timestamps, nowMs) {
   const windowStart = nowMs - RATE_LIMIT_WINDOW_MS;
   const recentTimestamps = Array.isArray(timestamps)
@@ -479,6 +576,32 @@ export function createAppShell(root, deps = {}) {
     }
   };
 
+  const scrollMessagesToBottom = () => {
+    if (!messageListEl) {
+      return;
+    }
+    if (typeof messageListEl.scrollHeight === "number") {
+      messageListEl.scrollTop = messageListEl.scrollHeight;
+    }
+  };
+
+  const setViewportLayout = ({ appHeightPx, keyboardOpen }) => {
+    if (root.style && typeof root.style.setProperty === "function") {
+      if (
+        typeof appHeightPx === "number" &&
+        Number.isFinite(appHeightPx) &&
+        appHeightPx > 0
+      ) {
+        root.style.setProperty("--app-height", `${appHeightPx}px`);
+      } else if (typeof root.style.removeProperty === "function") {
+        root.style.removeProperty("--app-height");
+      }
+    }
+    if (root.dataset) {
+      root.dataset.keyboardOpen = String(Boolean(keyboardOpen));
+    }
+  };
+
   const appendMessage = (sender, text) => {
     if (
       !messageListEl ||
@@ -491,9 +614,7 @@ export function createAppShell(root, deps = {}) {
     item.className = `message message-${sender}`;
     item.textContent = text;
     messageListEl.appendChild(item);
-    if (typeof messageListEl.scrollHeight === "number") {
-      messageListEl.scrollTop = messageListEl.scrollHeight;
-    }
+    scrollMessagesToBottom();
   };
 
   const clearMessages = () => {
@@ -595,6 +716,8 @@ export function createAppShell(root, deps = {}) {
     setConnectionError,
     setCountdown,
     setTopic,
+    setViewportLayout,
+    scrollMessagesToBottom,
     appendMessage,
     clearMessages,
     setSystemNotice,
@@ -719,7 +842,11 @@ export function createChatClient(options) {
   let beforeUnloadAttached = false;
   let leaveRequested = false;
   let isComposing = false;
+  let isInputFocused = false;
   let sentTimestamps = [];
+  let viewportBaselineHeight = null;
+  let viewportBaselineWidth = null;
+  let keyboardOpen = false;
   let turnstileApi = null;
   let turnstileWidgetId = null;
   let turnstileMountSeq = 0;
@@ -790,10 +917,61 @@ export function createChatClient(options) {
     }, PING_INTERVAL_MS);
   };
 
+  const resetViewportLayout = () => {
+    keyboardOpen = false;
+    viewportBaselineHeight = null;
+    viewportBaselineWidth = null;
+    shell.setViewportLayout?.({ appHeightPx: null, keyboardOpen: false });
+  };
+
+  const syncViewportLayout = () => {
+    if (destroyed || !windowTarget) {
+      return;
+    }
+    if (phase !== "CHATTING") {
+      resetViewportLayout();
+      return;
+    }
+
+    const visualViewport = windowTarget.visualViewport;
+    const layout = computeViewportLayout({
+      innerHeight: windowTarget.innerHeight,
+      visualViewportHeight: visualViewport?.height,
+      visualViewportWidth: visualViewport?.width ?? windowTarget.innerWidth,
+      visualViewportOffsetTop: visualViewport?.offsetTop ?? 0,
+      visualViewportScale: visualViewport?.scale ?? 1,
+      baselineHeight: viewportBaselineHeight,
+      baselineWidth: viewportBaselineWidth,
+      isInputFocused,
+    });
+
+    viewportBaselineHeight = layout.baselineHeight;
+    viewportBaselineWidth = layout.baselineWidth;
+    const becameOpen = layout.keyboardOpen && !keyboardOpen;
+    keyboardOpen = layout.keyboardOpen;
+
+    shell.setViewportLayout?.({
+      appHeightPx: layout.appHeightPx,
+      keyboardOpen: layout.keyboardOpen,
+    });
+
+    if (
+      layout.shouldResetScroll &&
+      typeof windowTarget.scrollTo === "function"
+    ) {
+      windowTarget.scrollTo(0, 0);
+    }
+
+    if (becameOpen) {
+      shell.scrollMessagesToBottom?.();
+    }
+  };
+
   const cleanupSession = () => {
     clearPingTimer();
     clearCountdownTimer();
     clearRateLimitNoticeTimer();
+    resetViewportLayout();
     if (beforeUnloadAttached) {
       windowTarget?.removeEventListener("beforeunload", handleBeforeUnload);
       beforeUnloadAttached = false;
@@ -909,6 +1087,7 @@ export function createChatClient(options) {
 
     ensurePingTimer();
     ensureBeforeUnload();
+    syncViewportLayout();
     if (typeof messageInput?.focus === "function") {
       messageInput.focus();
     }
@@ -1163,6 +1342,16 @@ export function createChatClient(options) {
     }
   };
 
+  const handleInputFocus = () => {
+    isInputFocused = true;
+    syncViewportLayout();
+  };
+
+  const handleInputBlur = () => {
+    isInputFocused = false;
+    syncViewportLayout();
+  };
+
   const handleInputChange = () => {
     if (!messageInput) {
       return;
@@ -1241,12 +1430,23 @@ export function createChatClient(options) {
     chatLeaveButton?.removeEventListener("click", handleLeaveClick);
     chatForm?.removeEventListener("submit", handleFormSubmit);
     messageInput?.removeEventListener("input", handleInputChange);
+    messageInput?.removeEventListener("focus", handleInputFocus);
+    messageInput?.removeEventListener("blur", handleInputBlur);
     messageInput?.removeEventListener("keydown", handleInputKeydown);
     messageInput?.removeEventListener(
       "compositionstart",
       handleCompositionStart,
     );
     messageInput?.removeEventListener("compositionend", handleCompositionEnd);
+    windowTarget?.removeEventListener?.("resize", syncViewportLayout);
+    windowTarget?.visualViewport?.removeEventListener?.(
+      "resize",
+      syncViewportLayout,
+    );
+    windowTarget?.visualViewport?.removeEventListener?.(
+      "scroll",
+      syncViewportLayout,
+    );
   };
 
   devEnterButton?.addEventListener("click", handleDevEnterClick);
@@ -1254,9 +1454,20 @@ export function createChatClient(options) {
   chatLeaveButton?.addEventListener("click", handleLeaveClick);
   chatForm?.addEventListener("submit", handleFormSubmit);
   messageInput?.addEventListener("input", handleInputChange);
+  messageInput?.addEventListener("focus", handleInputFocus);
+  messageInput?.addEventListener("blur", handleInputBlur);
   messageInput?.addEventListener("keydown", handleInputKeydown);
   messageInput?.addEventListener("compositionstart", handleCompositionStart);
   messageInput?.addEventListener("compositionend", handleCompositionEnd);
+  windowTarget?.addEventListener?.("resize", syncViewportLayout);
+  windowTarget?.visualViewport?.addEventListener?.(
+    "resize",
+    syncViewportLayout,
+  );
+  windowTarget?.visualViewport?.addEventListener?.(
+    "scroll",
+    syncViewportLayout,
+  );
 
   if (phase === "IDLE") {
     ensureTurnstile();
