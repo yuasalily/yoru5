@@ -9,13 +9,18 @@ export type FetchLike = (
 export interface VerifyTurnstileParams {
   readonly secret: string;
   readonly token: string;
+  readonly expectedHostname: string;
   readonly fetchFn?: FetchLike;
 }
 
 export async function verifyTurnstileToken(
   params: VerifyTurnstileParams,
 ): Promise<boolean> {
-  if (params.secret.trim() === "" || params.token.trim() === "") {
+  if (
+    params.secret.trim() === "" ||
+    params.token.trim() === "" ||
+    params.expectedHostname.trim() === ""
+  ) {
     return false;
   }
 
@@ -44,7 +49,11 @@ export async function verifyTurnstileToken(
       typeof data === "object" &&
       data !== null &&
       "success" in data &&
-      data.success === true
+      data.success === true &&
+      "hostname" in data &&
+      typeof data.hostname === "string" &&
+      data.hostname.trim().toLowerCase() ===
+        params.expectedHostname.trim().toLowerCase()
     );
   } catch {
     return false;

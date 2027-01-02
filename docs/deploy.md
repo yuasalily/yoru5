@@ -129,7 +129,7 @@ GitHub リポジトリの **Settings** > **Secrets and variables** > **Actions**
 
 デプロイ完了後、公開 URL `https://<worker-name>.<subdomain>.workers.dev` に対して次を確認します。
 
-1. **セキュリティヘッダーを確認する。** 次のコマンドを実行し、`Content-Security-Policy`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY` が返ることを確認します。
+1. **セキュリティヘッダーを確認する。** 次のコマンドを実行し、`Content-Security-Policy`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: strict-origin-when-cross-origin`、`X-Frame-Options: DENY` が返ることを確認します。
 
 ```bash
 curl -sI https://<worker-name>.<subdomain>.workers.dev/
@@ -142,5 +142,5 @@ curl -i https://<worker-name>.<subdomain>.workers.dev/robots.txt
 ```
 
 3. **営業時間外の表示を確認する。** 23:00-23:55 (JST) 以外の時間帯にブラウザで `/` を開き、`CLOSED` 画面（「現在は営業時間外です」）が表示されることを確認します。DevTools の Network タブで Turnstile スクリプトの読み込みや `/ws` 接続が発生しないことも確かめます。
-4. **営業時間内の Turnstile とマッチングを確認する。** 23:00-23:55 (JST) に通常ウィンドウとシークレットウィンドウの2つで `/` を開きます。`IDLE` 画面に Turnstile ウィジェットと **入室する** ボタンが表示され、双方で **入室する** を押すと Turnstile 検証後に `QUEUED` を経て `CHATTING` へ遷移し、テキスト送受信ができることを確認します。
+4. **営業時間内の Turnstile とマッチングを確認する。** 23:00-23:55 (JST) に通常ウィンドウとシークレットウィンドウの2つで `/` を開きます。`IDLE` 画面に Turnstile ウィジェットと **入室する** ボタンが表示され、双方で **入室する** を押すと Turnstile 検証後に `QUEUED` を経て `CHATTING` へ遷移し、テキスト送受信ができることを確認します。本番の Turnstile ウィジェットで、1回チャット終了後に **もう一度入室する** で再入室できることも確認します。検証エラーやタイムアウト後に **入室する** で再入室できることもあわせて確認します。
 5. **ログとトレースの無効化を確認する。** Cloudflare Dashboard で `yoru5` の **Observability** 設定を開き、Workers Logs と Traces がどちらも無効（`wrangler.jsonc` の `observability.logs.enabled: false` および `observability.traces.enabled: false` と一致）であることを確認します。

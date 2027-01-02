@@ -49,6 +49,7 @@ export async function handleWorkerRequest(
     const verified = await verifyTurnstileToken({
       secret: env.TURNSTILE_SECRET_KEY ?? "",
       token: url.searchParams.get("token")?.trim() ?? "",
+      expectedHostname: url.hostname,
       fetchFn: deps?.fetchFn,
     });
     if (!verified) {
