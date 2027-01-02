@@ -1024,11 +1024,28 @@ export function createChatClient(options) {
     turnstileState = "unmounted";
   };
 
+  const resetTurnstileWidget = () => {
+    if (!hasMountedTurnstile() || turnstileState !== "used") {
+      return;
+    }
+    if (typeof turnstileApi.reset !== "function") {
+      removeTurnstileWidget();
+      return;
+    }
+    try {
+      turnstileApi.reset(turnstileWidgetId);
+      turnstileState = "ready";
+    } catch {
+      removeTurnstileWidget();
+    }
+  };
+
   const failVerifying = () => {
     pendingExecute = false;
     turnstileState = hasMountedTurnstile() ? "used" : "unmounted";
     if (phase === "VERIFYING") {
       phase = "IDLE";
+      resetTurnstileWidget();
       shell.setEnterDisabled(false);
       shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
     }
@@ -1043,6 +1060,7 @@ export function createChatClient(options) {
     pendingExecute = false;
     if (hasMountedTurnstile()) {
       turnstileState = "used";
+      resetTurnstileWidget();
     }
     shell.setScreen("IDLE");
     shell.setEnterDisabled(false);
@@ -1166,6 +1184,7 @@ export function createChatClient(options) {
       phase = "IDLE";
       if (hasMountedTurnstile()) {
         turnstileState = "used";
+        resetTurnstileWidget();
       }
       shell.setEnterDisabled(false);
       shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
@@ -1227,16 +1246,13 @@ export function createChatClient(options) {
     nextSocket.addEventListener("close", onClose);
   };
 
-  const executeTurnstileWidget = (needsReset) => {
-    if (!hasMountedTurnstile()) {
+  const executeTurnstileWidget = () => {
+    if (!hasMountedTurnstile() || turnstileState !== "ready") {
       failVerifying();
       return;
     }
     turnstileState = "used";
     try {
-      if (needsReset) {
-        turnstileApi.reset(turnstileWidgetId);
-      }
       turnstileApi.execute(turnstileWidgetId);
     } catch {
       failVerifying();
@@ -1302,16 +1318,10 @@ export function createChatClient(options) {
           return;
         }
         const handleTurnstileFailure = () => {
-          if (destroyed || seq !== turnstileMountSeq) {
+          if (destroyed || seq !== turnstileMountSeq || phase !== "VERIFYING") {
             return;
           }
-          turnstileState = "used";
-          if (phase === "VERIFYING") {
-            pendingExecute = false;
-            phase = "IDLE";
-            shell.setEnterDisabled(false);
-            shell.setConnectionError(CONNECTION_ERROR_MESSAGE);
-          }
+          failVerifying();
         };
         turnstileApi = api;
         const widgetId = api.render(turnstileContainer, {
@@ -1330,6 +1340,7 @@ export function createChatClient(options) {
           },
           "error-callback": handleTurnstileFailure,
           "expired-callback": handleTurnstileFailure,
+          "timeout-callback": handleTurnstileFailure,
         });
         if (widgetId === null || widgetId === undefined) {
           throw new Error("Turnstile render failed");
@@ -1339,7 +1350,7 @@ export function createChatClient(options) {
 
         if (pendingExecute && phase === "VERIFYING") {
           pendingExecute = false;
-          executeTurnstileWidget(false);
+          executeTurnstileWidget();
         } else {
           pendingExecute = false;
         }
@@ -1421,16 +1432,16 @@ export function createChatClient(options) {
       return;
     }
 
+    if (turnstileState === "used") {
+      resetTurnstileWidget();
+    }
+
     phase = "VERIFYING";
     shell.setEnterDisabled(true);
     shell.setConnectionError("");
 
     if (turnstileState === "ready") {
-      executeTurnstileWidget(false);
-      return;
-    }
-    if (turnstileState === "used") {
-      executeTurnstileWidget(true);
+      executeTurnstileWidget();
       return;
     }
     pendingExecute = true;
@@ -1514,7 +1525,9 @@ export function createChatClient(options) {
     pendingExecute = false;
     phase = nextScreen;
     if (nextScreen === "IDLE") {
-      if (turnstileState === "unmounted") {
+      if (turnstileState === "used") {
+        resetTurnstileWidget();
+      } else if (turnstileState === "unmounted") {
         ensureTurnstile();
       }
     } else {
