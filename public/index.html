@@ -7,10 +7,11 @@
     <link rel="stylesheet" href="/style.css">
   </head>
   <body>
-    <main id="app" class="app">
+    <main id="app" class="app" data-current-screen="CLOSED">
       <header class="app-header">
         <h1 class="app-title">よるご</h1>
         <p class="app-subtitle">つながりを残さない、夜5分の匿名チャット</p>
+        <p class="app-schedule">23:00〜24:00 (JST)</p>
       </header>
 
       <section class="card" data-screen="CLOSED">
@@ -55,7 +56,10 @@
       </section>
 
       <section class="card" data-screen="QUEUED" hidden>
-        <h2>相手を探しています</h2>
+        <div class="queue-heading">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <h2>相手を探しています</h2>
+        </div>
         <p class="muted">
           マッチングするまでこのままお待ちください。23:55 (JST)
           になると新規受付は終了します。
@@ -71,9 +75,17 @@
         </div>
       </section>
 
-      <section class="card chat-card" data-screen="CHATTING" hidden>
+      <section
+        class="card chat-card"
+        data-screen="CHATTING"
+        data-ending="false"
+        hidden
+      >
         <div class="chat-header">
-          <span id="countdown" class="countdown">05:00</span>
+          <div class="countdown-wrap">
+            <span class="countdown-label">残り</span>
+            <span id="countdown" class="countdown">05:00</span>
+          </div>
           <button
             type="button"
             id="chat-leave-button"
@@ -81,6 +93,9 @@
           >
             退出する
           </button>
+        </div>
+        <div class="time-bar" aria-hidden="true">
+          <div id="countdown-bar" class="time-bar-fill"></div>
         </div>
         <div
           id="message-list"

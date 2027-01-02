@@ -8,6 +8,7 @@ import {
   createTabGuard,
   DEFAULT_DOCUMENT_TITLE,
   DISCONNECT_REASON_MESSAGES,
+  ENDING_SOON_MS,
   ERROR_CODE_MESSAGES,
   formatDisconnectReason,
   formatErrorCode,
@@ -187,6 +188,7 @@ interface FakeElement {
   value: string;
   textContent: string;
   dataset: Record<string, string>;
+  style: Record<string, string>;
   children: FakeNode[];
   scrollTop: number;
   scrollHeight: number;
@@ -212,6 +214,7 @@ function createFakeElement(
     value: "",
     textContent: "",
     dataset: { ...(options.dataset ?? {}) },
+    style: {},
     children: [],
     scrollTop: 0,
     scrollHeight: 0,
@@ -272,6 +275,7 @@ function createFakeAppDom(sitekey = "") {
     ["#queued-leave-button", createFakeElement("queued-leave-button")],
     ["#chat-leave-button", createFakeElement("chat-leave-button")],
     ["#countdown", createFakeElement("countdown")],
+    ["#countdown-bar", createFakeElement("countdown-bar")],
     ["#message-list", createFakeElement("message-list")],
     ["#system-notice", createFakeElement("system-notice", { hidden: true })],
     ["#chat-form", createFakeElement("chat-form")],
@@ -285,11 +289,21 @@ function createFakeAppDom(sitekey = "") {
     createElement: (tagName: string) => createFakeNode(tagName),
   };
 
+  const chattingSection = sections.find(
+    (section) => section.dataset.screen === "CHATTING",
+  );
+
   const root = {
+    dataset: { currentScreen: "CLOSED" } as Record<string, string>,
     ownerDocument,
     querySelectorAll: (selector: string) =>
       selector === "[data-screen]" ? sections : [],
-    querySelector: (selector: string) => elements.get(selector) ?? null,
+    querySelector: (selector: string) => {
+      if (selector === '[data-screen="CHATTING"]') {
+        return chattingSection ?? null;
+      }
+      return elements.get(selector) ?? null;
+    },
   };
 
   return { root, sections, elements, ownerDocument };
@@ -1036,6 +1050,7 @@ describe("public/index.html static contract", () => {
     expect(html).toContain('href="/style.css"');
     expect(html).toContain('<script type="module" src="/app.js"></script>');
     expect(html).toContain('id="turnstile-container"');
+    expect(html).toContain('id="countdown-bar"');
     expect(html).toContain('data-sitekey=""');
 
     for (const screen of SCREEN_STATES) {
@@ -1263,6 +1278,41 @@ describe("createAppShell chat extensions", () => {
     dom.elements.get("#reenter-button")?.click();
     expect(onReenter).toHaveBeenCalledTimes(1);
     expect(onReenter).toHaveBeenCalledWith("IDLE");
+
+    shell.destroy();
+  });
+
+  it("syncs root currentScreen, countdown progress bar width, and ending-soon state", () => {
+    const dom = createFakeAppDom("0x4AAAAAA");
+    const shell = createAppShell(dom.root, {
+      now: () => jst("2026-06-15T23:10:00.000"),
+      location: { hostname: "yoru5.example", search: "" },
+      reload: vi.fn(),
+    });
+    const chatCard = dom.sections.find(
+      (section) => section.dataset.screen === "CHATTING",
+    );
+    const bar = dom.elements.get("#countdown-bar");
+
+    expect(dom.root.dataset.currentScreen).toBe("IDLE");
+    shell.setScreen("CHATTING");
+    expect(dom.root.dataset.currentScreen).toBe("CHATTING");
+
+    shell.setCountdown(300_000, 300_000);
+    expect(bar?.style.width).toBe("100.00%");
+    expect(chatCard?.dataset.ending).toBe("false");
+
+    shell.setCountdown(150_000, 300_000);
+    expect(bar?.style.width).toBe("50.00%");
+    expect(chatCard?.dataset.ending).toBe("false");
+
+    shell.setCountdown(ENDING_SOON_MS, 300_000);
+    expect(bar?.style.width).toBe("10.00%");
+    expect(chatCard?.dataset.ending).toBe("true");
+
+    shell.setCountdown(0, 300_000);
+    expect(bar?.style.width).toBe("0.00%");
+    expect(chatCard?.dataset.ending).toBe("false");
 
     shell.destroy();
   });
